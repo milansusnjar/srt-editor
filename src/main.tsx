@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { useState, useCallback } from "preact/hooks";
+import { useState, useEffect, useCallback } from "preact/hooks";
 import { SrtFile, Subtitle, FileProcessingLog } from "./types";
 import { parseSrt } from "./srt";
 import { allPlugins } from "./plugins";
@@ -9,6 +9,7 @@ import { usePluginState } from "./hooks/usePluginState";
 import { fileChanged, downloadFile } from "./utils/files";
 import { DropZone } from "./components/DropZone";
 import { ActionButtons } from "./components/ActionButtons";
+import { VideoSync } from "./components/VideoSync";
 import { PluginList } from "./components/PluginList";
 import { Modal } from "./components/Modal";
 import { DiffView } from "./components/DiffView";
@@ -17,6 +18,16 @@ import { InfoView } from "./components/InfoView";
 
 const VERSION = "1.13";
 
+type AppMode = "fix" | "sync";
+
+function modeFromPath(pathname: string): AppMode {
+  return pathname === "/sync" ? "sync" : "fix";
+}
+
+function pathForMode(mode: AppMode): string {
+  return mode === "sync" ? "/sync" : "/";
+}
+
 type ModalState =
   | { type: "diff"; file: SrtFile }
   | { type: "info"; file: SrtFile }
@@ -24,6 +35,7 @@ type ModalState =
   | null;
 
 function App() {
+  const [mode, setMode] = useState<AppMode>(() => modeFromPath(window.location.pathname));
   const [files, setFiles] = useState<SrtFile[]>([]);
   const [hasRun, setHasRun] = useState(false);
   const [processingLogs, setProcessingLogs] = useState<FileProcessingLog[]>([]);
@@ -155,33 +167,75 @@ function App() {
 
   const hasChanges = hasRun && files.some((f) => fileChanged(f));
   const closeModal = useCallback(() => setModal(null), []);
+  const selectMode = useCallback((nextMode: AppMode) => {
+    setMode(nextMode);
+    const nextPath = pathForMode(nextMode);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, "", nextPath);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setMode(modeFromPath(window.location.pathname));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   return (
     <>
-      <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
-      <DropZone
-        files={files}
-        hasRun={hasRun}
-        pluginStates={pluginStates}
-        onFiles={handleFiles}
-        onShowDiff={(file) => setModal({ type: "diff", file })}
-        onShowInfo={(file) => setModal({ type: "info", file })}
-        onRemoveFile={(file) => setFiles((prev) => prev.filter((f) => f !== file))}
-      />
-      <ActionButtons
-        canRun={files.length > 0}
-        hasRun={hasRun}
-        hasChanges={hasChanges}
-        onRun={runPlugins}
-        onShowLog={() => setModal({ type: "log" })}
-        onDownloadAll={downloadAll}
-      />
-      <PluginList
-        pluginStates={pluginStates}
-        onToggle={togglePlugin}
-        onParamChange={setParam}
-        onTextParamChange={setTextParam}
-      />
+      <header class="app-header">
+        <div class="mode-tabs" role="tablist" aria-label="Editor mode">
+          <button
+            type="button"
+            class={mode === "fix" ? "active" : ""}
+            aria-selected={mode === "fix"}
+            onClick={() => selectMode("fix")}
+          >
+            Fix Subtitles
+          </button>
+          <button
+            type="button"
+            class={mode === "sync" ? "active" : ""}
+            aria-selected={mode === "sync"}
+            onClick={() => selectMode("sync")}
+          >
+            Sync Timing
+          </button>
+        </div>
+        <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
+      </header>
+
+      {mode === "fix" ? (
+        <>
+          <DropZone
+            files={files}
+            hasRun={hasRun}
+            pluginStates={pluginStates}
+            onFiles={handleFiles}
+            onShowDiff={(file) => setModal({ type: "diff", file })}
+            onShowInfo={(file) => setModal({ type: "info", file })}
+            onRemoveFile={(file) => setFiles((prev) => prev.filter((f) => f !== file))}
+          />
+          <ActionButtons
+            canRun={files.length > 0}
+            hasRun={hasRun}
+            hasChanges={hasChanges}
+            onRun={runPlugins}
+            onShowLog={() => setModal({ type: "log" })}
+            onDownloadAll={downloadAll}
+          />
+          <PluginList
+            pluginStates={pluginStates}
+            onToggle={togglePlugin}
+            onParamChange={setParam}
+            onTextParamChange={setTextParam}
+          />
+        </>
+      ) : (
+        <VideoSync />
+      )}
       {modal?.type === "diff" && (
         <Modal title={`Diff \u2014 ${modal.file.name}`} onClose={closeModal}>
           <DiffView file={modal.file} />
