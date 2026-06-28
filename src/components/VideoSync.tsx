@@ -12,10 +12,15 @@ import {
   transformTimestamp,
 } from "../utils/timing";
 import { canPlayNatively, probeVideoFile } from "../utils/videoProbe";
-import { prepareVideoForBrowser } from "../utils/videoPrep";
-import { getCachedPreparedVideo, putCachedPreparedVideo } from "../utils/videoPrepCache";
+import { cancelActiveVideoPrep, prepareVideoForBrowser, usesAudioOnlyPrep } from "../utils/videoPrep";
+import {
+  getCachedPreparedVideo,
+  getPreparedVideoCacheIndex,
+  preparedVideoCacheKey,
+  putCachedPreparedVideo,
+} from "../utils/videoPrepCache";
 import { formatError } from "../utils/formatError";
-import type { PlaybackMode, PreparedPlayback, VideoLoadPhase } from "../utils/videoPrepTypes";
+import type { PlaybackMode, PreparedPlayback, PrepDebugEvent, VideoLoadPhase } from "../utils/videoPrepTypes";
 
 function formatOffset(ms: number): string {
   const sign = ms >= 0 ? "+" : "-";
@@ -48,12 +53,28 @@ const FPS_OPTIONS = [
   { value: 30, label: "30" },
 ];
 
+const FFMPEG_TERMINATE_SETTLE_MS = 600;
+const MAX_DEBUG_LOG_LINES = 160;
+
 interface SyncPoint {
   line: number;
   videoMs: number | null;
 }
 
 type SyncMode = "offset" | "two-point";
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timeoutId = setTimeout(() => resolve(null), ms);
+  });
+
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
 
 export function VideoSync() {
   const videoInputRef = useRef<HTMLInputElement>(null);
@@ -62,7 +83,9 @@ export function VideoSync() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const videoLoadIdRef = useRef(0);
   const videoPrepAbortRef = useRef<AbortController | null>(null);
-  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const cacheIndexRef = useRef<Map<string, { blobSize: number; mode: PlaybackMode; createdAt: number }> | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>("video");
   const [videoName, setVideoName] = useState("");
   const [videoPrepared, setVideoPrepared] = useState(false);
@@ -72,6 +95,7 @@ export function VideoSync() {
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
   const [videoFps, setVideoFps] = useState(FPS_23976);
@@ -80,6 +104,7 @@ export function VideoSync() {
   const [syncPointA, setSyncPointA] = useState<SyncPoint>({ line: 1, videoMs: null });
   const [syncPointB, setSyncPointB] = useState<SyncPoint>({ line: 1, videoMs: null });
   const [videoError, setVideoError] = useState("");
+  const [debugLog, setDebugLog] = useState<string[]>([]);
   const [subtitleError, setSubtitleError] = useState("");
   const [videoDragover, setVideoDragover] = useState(false);
   const [subtitleDragover, setSubtitleDragover] = useState(false);
@@ -95,80 +120,202 @@ export function VideoSync() {
   },
   ) ?? null;
   const canDownload = Boolean(subtitleFile && (offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001));
-  const mediaReady = videoLoadPhase === "ready" && Boolean(mediaUrl);
+  const mediaReady = videoLoadPhase === "ready" && (
+    playbackMode === "dual"
+      ? Boolean(videoUrl && audioUrl)
+      : playbackMode === "audio"
+        ? Boolean(audioUrl)
+        : Boolean(videoUrl)
+  );
   const videoBusy = videoLoadPhase === "checking" || videoLoadPhase === "loading-tools" || videoLoadPhase === "preparing";
+  const hasVisibleVideo = Boolean(videoUrl) && playbackMode !== "audio";
 
   const getMedia = (): HTMLMediaElement | null =>
     playbackMode === "audio" ? audioRef.current : videoRef.current;
 
+  const syncAudioToVideo = () => {
+    const video = videoRef.current;
+    const audio = audioRef.current;
+    if (!video || !audio) return;
+    if (Math.abs(video.currentTime - audio.currentTime) > 0.12) {
+      audio.currentTime = video.currentTime;
+    }
+  };
+
+  const setPlaybackTime = (seconds: number) => {
+    if (playbackMode === "dual") {
+      if (videoRef.current) videoRef.current.currentTime = seconds;
+      if (audioRef.current) audioRef.current.currentTime = seconds;
+      return;
+    }
+
+    const media = getMedia();
+    if (media) media.currentTime = seconds;
+  };
+
+  const revokeMediaUrls = (nextVideoUrl = videoUrl, nextAudioUrl = audioUrl) => {
+    if (nextVideoUrl) URL.revokeObjectURL(nextVideoUrl);
+    if (nextAudioUrl) URL.revokeObjectURL(nextAudioUrl);
+  };
+
+  const stopCurrentMedia = () => {
+    for (const media of [videoRef.current, audioRef.current]) {
+      if (!media) continue;
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    }
+    setIsPlaying(false);
+  };
+
+  const addDebugLog = (message: string) => {
+    const time = new Date().toLocaleTimeString();
+    setDebugLog((lines) => [...lines, `[${time}] ${message}`].slice(-MAX_DEBUG_LOG_LINES));
+  };
+
+  const addPrepDebug = (event: PrepDebugEvent) => {
+    addDebugLog(`${event.type}: ${event.message}`);
+  };
+
   useEffect(() => {
     return () => {
       videoPrepAbortRef.current?.abort();
-      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     };
-  }, [mediaUrl]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokeMediaUrls();
+    };
+  }, [videoUrl, audioUrl]);
+
+  useEffect(() => {
+    const startedAt = performance.now();
+    void getPreparedVideoCacheIndex()
+      .then((index) => {
+        cacheIndexRef.current = index;
+        addDebugLog(`cache index loaded: ${index.size} entries in ${Math.round(performance.now() - startedAt)}ms`);
+      })
+      .catch((error) => {
+        cacheIndexRef.current = new Map();
+        addDebugLog(`cache index failed: ${formatError(error, "unknown")}`);
+      });
+  }, []);
 
   useEffect(() => {
     setCustomScale(null);
   }, [syncMode]);
 
-  const applyPreparedPlayback = (playback: PreparedPlayback, name: string, prepared: boolean) => {
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
-    setMediaUrl(URL.createObjectURL(playback.blob));
-    setPlaybackMode(playback.mode);
-    setVideoName(name);
+  const applyPreparedPlayback = (playback: PreparedPlayback, file: File, prepared: boolean) => {
+    revokeMediaUrls();
+    if (playback.mode === "video") {
+      setVideoUrl(URL.createObjectURL(playback.blob));
+      setAudioUrl(null);
+      setPlaybackMode("video");
+    } else {
+      setVideoUrl(URL.createObjectURL(file));
+      setAudioUrl(URL.createObjectURL(playback.blob));
+      setPlaybackMode("dual");
+    }
+    setVideoName(file.name);
     setVideoPrepared(prepared);
     setVideoLoadPhase("ready");
     setVideoPrepProgress(1);
     setVideoPrepMessage("");
     setCurrentMs(0);
+    setDurationMs(0);
     setVideoError("");
+  };
+
+  const fallbackToAudioOnly = () => {
+    setVideoUrl((currentVideoUrl) => {
+      if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
+      return null;
+    });
+    setPlaybackMode("audio");
+    setVideoLoadPhase("ready");
+    setVideoError("This browser could not display the raw video, so audio-only preview is active.");
   };
 
   const loadVideoFile = (file: File) => {
     const loadId = ++videoLoadIdRef.current;
     videoPrepAbortRef.current?.abort();
+    const canceledActivePrep = cancelActiveVideoPrep();
     const abortController = new AbortController();
     videoPrepAbortRef.current = abortController;
+    const audioOnlyPrep = usesAudioOnlyPrep(file);
 
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
-    setMediaUrl(null);
+    stopCurrentMedia();
+    revokeMediaUrls();
+    setVideoUrl(null);
+    setAudioUrl(null);
     setPlaybackMode("video");
     setVideoName(file.name);
     setVideoPrepared(false);
-    setVideoLoadPhase("checking");
+    setVideoLoadPhase(audioOnlyPrep ? "loading-tools" : "checking");
     setVideoPrepProgress(0);
-    setVideoPrepMessage("Checking video compatibility…");
+    setVideoPrepMessage(audioOnlyPrep ? "Preparing audio for sync…" : "Checking video compatibility…");
     setCurrentMs(0);
+    setDurationMs(0);
     setVideoError("");
+    setDebugLog([]);
+    addDebugLog(`selected: ${file.name} (${Math.round(file.size / 1024 / 1024)} MB)`);
+    if (canceledActivePrep) addDebugLog(`active ffmpeg job canceled; waiting ${FFMPEG_TERMINATE_SETTLE_MS}ms`);
 
-    void (async () => {
+    window.setTimeout(() => {
+      void (async () => {
       try {
-        const cached = await getCachedPreparedVideo(file);
-        if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
-        if (cached) {
-          applyPreparedPlayback(cached, file.name, true);
-          return;
-        }
-
-        const probe = await probeVideoFile(file);
-        if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
-
-        if (!probe.needsPrep) {
-          const nativeOk = await canPlayNatively(file);
+        const cacheKey = preparedVideoCacheKey(file);
+        const cacheIndex = cacheIndexRef.current;
+        const cacheEntry = cacheIndex?.get(cacheKey);
+        if (cacheIndex && !cacheEntry) {
+          addDebugLog("cache index miss; skipping data read");
+        } else {
+          const cacheReadStartedAt = performance.now();
+          addDebugLog(
+            cacheEntry
+              ? `cache index hit: ${cacheEntry.mode}, ${Math.round(cacheEntry.blobSize / 1024 / 1024)} MB; data read start`
+              : "cache index not ready; data read start",
+          );
+          const cached = await withTimeout(getCachedPreparedVideo(file), 1500);
+          const cacheReadMs = Math.round(performance.now() - cacheReadStartedAt);
           if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
-          if (nativeOk) {
-            applyPreparedPlayback({ blob: file, mode: "video" }, file.name, false);
+          if (cached) {
+            addDebugLog(`cache hit: ${cached.mode}, ${Math.round(cached.blob.size / 1024 / 1024)} MB in ${cacheReadMs}ms`);
+            applyPreparedPlayback(cached, file, true);
             return;
           }
+          addDebugLog(`cache data miss in ${cacheReadMs}ms`);
         }
 
-        setVideoLoadPhase("loading-tools");
-        setVideoPrepMessage(
-          probe.reason
-            ? `${probe.reason}. Preparing audio for sync…`
-            : "Preparing audio for sync…",
-        );
+        if (!audioOnlyPrep) {
+          addDebugLog("video probe start");
+          const probe = await probeVideoFile(file);
+          if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+          addDebugLog(`video probe done: ${probe.needsPrep ? probe.reason || "needs prep" : "native candidate"}`);
+
+          if (!probe.needsPrep) {
+            addDebugLog("native playback check start");
+            const nativeOk = await canPlayNatively(file);
+            if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+            if (nativeOk) {
+              addDebugLog("native playback check passed");
+              applyPreparedPlayback({ blob: file, mode: "video" }, file, false);
+              return;
+            }
+            addDebugLog("native playback check failed");
+          } else {
+            setVideoUrl(URL.createObjectURL(file));
+            setPlaybackMode("dual");
+          }
+
+          setVideoLoadPhase("loading-tools");
+          setVideoPrepMessage(
+            probe.reason
+              ? `${probe.reason}. Preparing audio for sync…`
+              : "Preparing audio for sync…",
+          );
+        }
 
         const prepared = await prepareVideoForBrowser(
           file,
@@ -179,14 +326,22 @@ export function VideoSync() {
             setVideoPrepMessage(progress.message);
           },
           abortController.signal,
+          addPrepDebug,
         );
 
         if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
         await putCachedPreparedVideo(file, prepared);
+        cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
+        cacheIndexRef.current.set(preparedVideoCacheKey(file), {
+          blobSize: prepared.blob.size,
+          mode: prepared.mode,
+          createdAt: Date.now(),
+        });
+        addDebugLog("cache write done");
         if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
-        applyPreparedPlayback(prepared, file.name, true);
+        applyPreparedPlayback(prepared, file, true);
       } catch (error) {
         if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
         setVideoLoadPhase("error");
@@ -196,7 +351,8 @@ export function VideoSync() {
           formatError(error, "Could not prepare this video for browser playback."),
         );
       }
-    })();
+      })();
+    }, canceledActivePrep ? FFMPEG_TERMINATE_SETTLE_MS : 0);
   };
 
   const loadSubtitleFile = (file: File) => {
@@ -232,12 +388,45 @@ export function VideoSync() {
   };
 
   const syncCurrentTime = () => {
+    if (playbackMode === "dual") {
+      syncAudioToVideo();
+    }
     const media = getMedia();
     if (!media) return;
     setCurrentMs(Math.round(media.currentTime * 1000));
+    if (Number.isFinite(media.duration) && media.duration > 0) {
+      setDurationMs(Math.round(media.duration * 1000));
+    }
+  };
+
+  const handleLoadedMetadata = () => {
+    const media = getMedia();
+    if (!media) return;
+    if (Number.isFinite(media.duration) && media.duration > 0) {
+      setDurationMs(Math.round(media.duration * 1000));
+    }
+    syncCurrentTime();
   };
 
   const togglePlayback = () => {
+    if (playbackMode === "dual") {
+      const video = videoRef.current;
+      const audio = audioRef.current;
+      if (!video || !audio) return;
+
+      if (video.paused) {
+        video.muted = true;
+        audio.currentTime = video.currentTime;
+        void video.play()
+          .then(() => audio.play())
+          .catch(() => setVideoError("This browser could not start playback for the selected video."));
+      } else {
+        video.pause();
+        audio.pause();
+      }
+      return;
+    }
+
     const media = getMedia();
     if (!media) return;
     if (media.paused) {
@@ -262,8 +451,15 @@ export function VideoSync() {
     if (!media) return;
     const durationMs = Number.isFinite(media.duration) ? media.duration * 1000 : Infinity;
     const nextMs = Math.max(0, Math.min(durationMs, Math.round(media.currentTime * 1000) + deltaMs));
-    media.currentTime = nextMs / 1000;
+    setPlaybackTime(nextMs / 1000);
     setCurrentMs(nextMs);
+  };
+
+  const seekToMs = (nextMs: number) => {
+    const duration = durationMs > 0 ? durationMs : Infinity;
+    const clampedMs = Math.max(0, Math.min(duration, nextMs));
+    setPlaybackTime(clampedMs / 1000);
+    setCurrentMs(clampedMs);
   };
 
   const clampLine = (line: number): number => {
@@ -295,7 +491,7 @@ export function VideoSync() {
     const media = getMedia();
     if (!media || !subtitle) return;
     const targetMs = transformTimestamp(subtitle.startMs, timingTransform);
-    media.currentTime = Math.max(0, targetMs) / 1000;
+    setPlaybackTime(Math.max(0, targetMs) / 1000);
     setCurrentMs(Math.max(0, targetMs));
   };
 
@@ -409,14 +605,14 @@ export function VideoSync() {
       </div>
 
       <div
-        class={`sync-video-stage${mediaReady ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}`}
-        role={!mediaUrl && !videoBusy ? "button" : undefined}
-        tabIndex={!mediaUrl && !videoBusy ? 0 : undefined}
+        class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}`}
+        role={!videoUrl && !audioUrl && !videoBusy ? "button" : undefined}
+        tabIndex={!videoUrl && !audioUrl && !videoBusy ? 0 : undefined}
         onClick={() => {
-          if (!mediaUrl && !videoBusy) videoInputRef.current?.click();
+          if (!videoUrl && !audioUrl && !videoBusy) videoInputRef.current?.click();
         }}
         onKeyDown={(e) => {
-          if (!mediaUrl && !videoBusy && (e.key === "Enter" || e.key === " ")) {
+          if (!videoUrl && !audioUrl && !videoBusy && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             videoInputRef.current?.click();
           }
@@ -430,7 +626,7 @@ export function VideoSync() {
           if (file) loadVideoFile(file);
         }}
       >
-        {videoBusy ? (
+        {videoBusy && !hasVisibleVideo ? (
           <div class="sync-prep-overlay">
             <p class="sync-prep-title">Preparing video for playback</p>
             <p class="sync-prep-message">{videoPrepMessage}</p>
@@ -442,7 +638,7 @@ export function VideoSync() {
               Your source file is not modified.
             </p>
           </div>
-        ) : mediaReady ? (
+        ) : mediaReady || hasVisibleVideo ? (
           <>
             {playbackMode === "audio" ? (
               <>
@@ -452,13 +648,13 @@ export function VideoSync() {
                 </div>
                 <audio
                   ref={audioRef}
-                  src={mediaUrl!}
+                  src={audioUrl!}
                   controls
                   preload="metadata"
                   class="sync-audio-element"
                   onTimeUpdate={syncCurrentTime}
                   onSeeked={syncCurrentTime}
-                  onLoadedMetadata={syncCurrentTime}
+                  onLoadedMetadata={handleLoadedMetadata}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onEnded={() => setIsPlaying(false)}
@@ -466,25 +662,55 @@ export function VideoSync() {
                 />
               </>
             ) : (
-              <video
-                ref={videoRef}
-                src={mediaUrl!}
-                controls
-                preload="metadata"
-                onTimeUpdate={syncCurrentTime}
-                onSeeked={syncCurrentTime}
-                onLoadedMetadata={syncCurrentTime}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                onEnded={() => setIsPlaying(false)}
-                onError={() => {
-                  if (videoPrepared) {
-                    setVideoError("Prepared video could not be played in this browser.");
-                  } else {
-                    setVideoError("This browser could not play the selected video file.");
-                  }
-                }}
-              />
+              <>
+                <video
+                  ref={videoRef}
+                  src={videoUrl!}
+                  muted={playbackMode === "dual"}
+                  controls={playbackMode !== "dual"}
+                  preload="metadata"
+                  onTimeUpdate={syncCurrentTime}
+                  onSeeked={syncCurrentTime}
+                  onLoadedMetadata={handleLoadedMetadata}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => setIsPlaying(false)}
+                  onEnded={() => setIsPlaying(false)}
+                  onError={() => {
+                    if (playbackMode === "dual" && audioUrl) {
+                      fallbackToAudioOnly();
+                      return;
+                    }
+                    if (videoPrepared) {
+                      setVideoError("Prepared video could not be played in this browser.");
+                    } else {
+                      setVideoError("This browser could not play the selected video file.");
+                    }
+                  }}
+                />
+                {playbackMode === "dual" && (
+                  <audio
+                    ref={audioRef}
+                    src={audioUrl ?? undefined}
+                    preload="metadata"
+                    class="sync-hidden-audio"
+                    onTimeUpdate={syncCurrentTime}
+                    onSeeked={syncCurrentTime}
+                    onLoadedMetadata={handleLoadedMetadata}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => setIsPlaying(false)}
+                    onError={() => setVideoError("Prepared audio could not be played in this browser.")}
+                  />
+                )}
+              </>
+            )}
+            {videoBusy && playbackMode === "dual" && (
+              <div class="sync-prep-banner">
+                <p>{videoPrepMessage}</p>
+                <div class="sync-prep-bar" aria-hidden="true">
+                  <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
+                </div>
+              </div>
             )}
             {activeSubtitle && (
               <div class="sync-video-subtitle">
@@ -498,7 +724,7 @@ export function VideoSync() {
             </span>
             {videoPrepared && (
               <span class="sync-prepared-chip" title="A local preview was built for browser playback">
-                {playbackMode === "audio" ? "Audio preview" : "Browser copy"}
+                {playbackMode === "dual" ? "Synced audio" : playbackMode === "audio" ? "Audio preview" : "Browser copy"}
               </span>
             )}
             <button
@@ -544,6 +770,18 @@ export function VideoSync() {
           <span>{playbackMode === "audio" ? "Audio Time" : "Video Time"}</span>
           <strong>{formatTimestamp(currentMs)}</strong>
         </div>
+        <label class="sync-transport-scrub">
+          <span>{durationMs > 0 ? formatTimestamp(durationMs) : "--:--:--,---"}</span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(durationMs, 1)}
+            step={100}
+            value={Math.min(currentMs, Math.max(durationMs, 1))}
+            disabled={!mediaReady || durationMs <= 0}
+            onInput={(e) => seekToMs(parseInt((e.target as HTMLInputElement).value || "0"))}
+          />
+        </label>
         <div class="sync-transport-stack">
           <button type="button" disabled={!mediaReady} onClick={() => seekBy(-100)}>-100ms</button>
           <button type="button" disabled={!mediaReady} onClick={() => seekBy(100)}>+100ms</button>
@@ -555,6 +793,15 @@ export function VideoSync() {
       </div>
 
       {videoError && <p class="sync-error">{videoError}</p>}
+
+      {debugLog.length > 0 && (
+        <details class="sync-panel sync-debug-log">
+          <summary>DEBUG LOG</summary>
+          <div class="sync-panel-body">
+            <pre>{debugLog.join("\n")}</pre>
+          </div>
+        </details>
+      )}
 
       <details class="sync-panel sync-controls">
         <summary>FPS</summary>

@@ -3,17 +3,35 @@ import type { PlaybackMode, PreparedPlayback } from "./videoPrepTypes";
 const DB_NAME = "srt-editor-video-prep";
 const DB_VERSION = 1;
 const STORE = "prepared";
+const INDEX_STORE = "prepared-index";
 const MAX_CACHE_BYTES = 200 * 1024 * 1024;
+
+export interface PreparedVideoCacheEntry {
+  key: string;
+  name: string;
+  blobSize: number;
+  mode: PlaybackMode;
+  createdAt: number;
+}
 
 function fileKey(file: File): string {
   return `${file.name}|${file.size}|${file.lastModified}`;
+}
+
+export function preparedVideoCacheKey(file: File): string {
+  return fileKey(file);
 }
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE);
+      if (!request.result.objectStoreNames.contains(STORE)) {
+        request.result.createObjectStore(STORE);
+      }
+      if (!request.result.objectStoreNames.contains(INDEX_STORE)) {
+        request.result.createObjectStore(INDEX_STORE);
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open video cache"));
@@ -28,20 +46,26 @@ export async function getCachedPreparedVideo(file: File): Promise<PreparedPlayba
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, "readonly");
       const request = tx.objectStore(STORE).get(fileKey(file));
-      request.onsuccess = () => {
-        const value = request.result as PreparedPlayback | Blob | undefined;
-        if (!value) {
-          resolve(null);
-          return;
-        }
-        if (value instanceof Blob) {
-          resolve({ blob: value, mode: "video" });
-          return;
-        }
-        resolve(value);
-      };
+      request.onsuccess = () => resolve((request.result as PreparedPlayback | undefined) ?? null);
       request.onerror = () => reject(request.error ?? new Error("Could not read video cache"));
     });
+  } finally {
+    db.close();
+  }
+}
+
+export async function getPreparedVideoCacheIndex(): Promise<Map<string, PreparedVideoCacheEntry>> {
+  if (!("indexedDB" in globalThis)) return new Map();
+
+  const db = await openDb();
+  try {
+    const entries = await new Promise<PreparedVideoCacheEntry[]>((resolve, reject) => {
+      const tx = db.transaction(INDEX_STORE, "readonly");
+      const request = tx.objectStore(INDEX_STORE).getAll();
+      request.onsuccess = () => resolve(request.result as PreparedVideoCacheEntry[]);
+      request.onerror = () => reject(request.error ?? new Error("Could not read video cache index"));
+    });
+    return new Map(entries.map((entry) => [entry.key, entry]));
   } finally {
     db.close();
   }
@@ -52,10 +76,21 @@ export async function putCachedPreparedVideo(file: File, prepared: PreparedPlayb
   if (prepared.blob.size > MAX_CACHE_BYTES) return;
 
   const db = await openDb();
+  const key = fileKey(file);
   try {
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put(prepared, fileKey(file));
+      const tx = db.transaction([STORE, INDEX_STORE], "readwrite");
+      tx.objectStore(STORE).put(prepared, key);
+      tx.objectStore(INDEX_STORE).put(
+        {
+          key,
+          name: file.name,
+          blobSize: prepared.blob.size,
+          mode: prepared.mode,
+          createdAt: Date.now(),
+        } satisfies PreparedVideoCacheEntry,
+        key,
+      );
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Could not write video cache"));
     });

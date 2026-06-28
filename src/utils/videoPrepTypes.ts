@@ -1,4 +1,4 @@
-export type PlaybackMode = "video" | "audio";
+export type PlaybackMode = "video" | "audio" | "dual";
 
 export interface PreparedPlayback {
   blob: Blob;
@@ -12,6 +12,10 @@ export interface PrepProgress {
   progress: number;
   message: string;
 }
+
+export type PrepDebugEvent =
+  | { type: "state"; message: string }
+  | { type: "ffmpeg"; message: string };
 
 export type VideoLoadPhase =
   | "idle"

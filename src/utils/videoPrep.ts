@@ -4,7 +4,7 @@ import coreURL from "@ffmpeg/core?url";
 import wasmURL from "@ffmpeg/core/wasm?url";
 import workerURL from "@ffmpeg/ffmpeg/worker?url";
 import { formatError } from "./formatError";
-import type { PreparedPlayback, PrepProgress, PlaybackMode } from "./videoPrepTypes";
+import type { PreparedPlayback, PrepDebugEvent, PrepProgress, PlaybackMode } from "./videoPrepTypes";
 
 export type { PrepProgress, PreparedPlayback, PlaybackMode } from "./videoPrepTypes";
 
@@ -70,10 +70,18 @@ const AUDIO_ONLY_STRATEGY: PrepStrategy = {
 };
 
 let ffmpegInstance: FFmpeg | null = null;
+let loadingFfmpeg: FFmpeg | null = null;
 let loadPromise: Promise<FFmpeg> | null = null;
+let prepState: "idle" | "loading-tools" | "preparing" = "idle";
+let prepRunId = 0;
 
 class FfmpegLogCapture {
   private lines: string[] = [];
+  private onDebug?: (event: PrepDebugEvent) => void;
+
+  constructor(onDebug?: (event: PrepDebugEvent) => void) {
+    this.onDebug = onDebug;
+  }
 
   attach(ffmpeg: FFmpeg): void {
     ffmpeg.on("log", this.handler);
@@ -88,7 +96,9 @@ class FfmpegLogCapture {
   }
 
   private handler = ({ message }: { message: string }) => {
-    this.lines.push(message.trim());
+    const line = message.trim();
+    this.lines.push(line);
+    if (line) this.onDebug?.({ type: "ffmpeg", message: line });
     if (this.lines.length > 40) this.lines.shift();
   };
 
@@ -114,23 +124,32 @@ async function getFFmpeg(onLoading?: () => void): Promise<FFmpeg> {
   if (ffmpegInstance?.loaded) return ffmpegInstance;
 
   if (!loadPromise) {
-    loadPromise = (async () => {
-      onLoading?.();
-      const ffmpeg = new FFmpeg();
-      await ffmpeg.load({
-        coreURL,
-        wasmURL,
-        classWorkerURL: workerURL,
-      });
-      ffmpegInstance = ffmpeg;
-      return ffmpeg;
-    })().catch((error) => {
+    loadPromise = loadFfmpeg(onLoading).catch((error) => {
+      loadingFfmpeg?.terminate();
+      loadingFfmpeg = null;
       loadPromise = null;
       throw error;
     });
   }
 
   return loadPromise;
+}
+
+async function loadFfmpeg(onLoading?: () => void): Promise<FFmpeg> {
+  onLoading?.();
+  const ffmpeg = new FFmpeg();
+  loadingFfmpeg = ffmpeg;
+  try {
+    await ffmpeg.load({
+      coreURL,
+      wasmURL,
+      classWorkerURL: workerURL,
+    });
+    ffmpegInstance = ffmpeg;
+    return ffmpeg;
+  } finally {
+    if (loadingFfmpeg === ffmpeg) loadingFfmpeg = null;
+  }
 }
 
 function inputNameForFile(file: File): string {
@@ -232,20 +251,36 @@ export async function prepareVideoForBrowser(
   file: File,
   onProgress: (progress: PrepProgress) => void,
   signal?: AbortSignal,
+  onDebug?: (event: PrepDebugEvent) => void,
 ): Promise<PreparedPlayback> {
+  const runId = ++prepRunId;
   const strategies = getPrepStrategies(file);
   const audioOnly = usesAudioOnlyPrep(file);
 
-  onProgress({ phase: "loading-tools", progress: 0, message: "Loading video tools…" });
+  onDebug?.({ type: "state", message: `prepare start: ${file.name} (${Math.round(file.size / 1024 / 1024)} MB)` });
 
-  const logs = new FfmpegLogCapture();
+  if (!ffmpegInstance?.loaded) {
+    prepState = "loading-tools";
+    onDebug?.({ type: "state", message: "ffmpeg load start" });
+    onProgress({ phase: "loading-tools", progress: 0, message: "Loading video tools…" });
+  } else {
+    onDebug?.({ type: "state", message: "ffmpeg already loaded; reusing worker" });
+  }
+
+  const logs = new FfmpegLogCapture(onDebug);
   const ffmpeg = await getFFmpeg(() => {
     onProgress({ phase: "loading-tools", progress: 0.02, message: "Loading video tools…" });
   });
 
+  onDebug?.({ type: "state", message: "ffmpeg ready" });
+  if (runId === prepRunId) prepState = "preparing";
+  onDebug?.({ type: "state", message: `prep run active: ${runId === prepRunId ? "yes" : "no"}` });
   logs.attach(ffmpeg);
 
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (signal?.aborted) {
+    onDebug?.({ type: "state", message: "prepare aborted before mount" });
+    throw new DOMException("Aborted", "AbortError");
+  }
 
   let cleanup = async () => {};
 
@@ -260,8 +295,10 @@ export async function prepareVideoForBrowser(
   };
 
   ffmpeg.on("progress", handleProgress);
+  onDebug?.({ type: "state", message: "progress listener attached" });
 
   try {
+    onDebug?.({ type: "state", message: "preparing progress update" });
     onProgress({
       phase: "preparing",
       progress: 0.05,
@@ -271,7 +308,9 @@ export async function prepareVideoForBrowser(
     });
 
     logs.reset();
+    onDebug?.({ type: "state", message: "mount input start" });
     const mounted = await mountInputFile(ffmpeg, file);
+    onDebug?.({ type: "state", message: `mount input done: ${mounted.inputPath}` });
     cleanup = mounted.cleanup;
 
     let lastFailure: unknown = new Error("Video preparation failed");
@@ -288,17 +327,25 @@ export async function prepareVideoForBrowser(
       });
 
       logs.reset();
+      onDebug?.({
+        type: "state",
+        message: `exec start: ffmpeg -i ${mounted.inputPath} ${strategy.outputArgs.join(" ")} ${strategy.outputName}`,
+      });
 
       try {
         const exitCode = await runPrepStrategy(ffmpeg, mounted.inputPath, strategy, signal);
+        onDebug?.({ type: "state", message: `exec finished with code ${exitCode}` });
         if (exitCode !== 0) {
           lastFailure = new Error(`ffmpeg exited with code ${exitCode}`);
           continue;
         }
 
+        onDebug?.({ type: "state", message: `read output start: ${strategy.outputName}` });
         const data = await ffmpeg.readFile(strategy.outputName);
+        onDebug?.({ type: "state", message: `read output done: ${Math.round((data as Uint8Array).byteLength / 1024 / 1024)} MB` });
         await ffmpeg.deleteFile(strategy.outputName);
         await cleanup();
+        onDebug?.({ type: "state", message: "cleanup done" });
 
         onProgress({ phase: "done", progress: 1, message: "Ready" });
         return {
@@ -323,6 +370,7 @@ export async function prepareVideoForBrowser(
 
     throw buildPrepError(logs, lastFailure);
   } catch (error) {
+    onDebug?.({ type: "state", message: `prepare error: ${formatError(error, "unknown")}` });
     for (const staleOutput of ["output.mp4", "output.m4a"]) {
       try {
         await ffmpeg.deleteFile(staleOutput);
@@ -337,15 +385,29 @@ export async function prepareVideoForBrowser(
   } finally {
     ffmpeg.off("progress", handleProgress);
     logs.detach(ffmpeg);
+    onDebug?.({ type: "state", message: "prepare finished" });
+    if (runId === prepRunId) prepState = "idle";
   }
 }
 
+export function cancelActiveVideoPrep(): boolean {
+  if (prepState === "idle") return false;
+  terminateVideoPrep();
+  return true;
+}
+
 export function terminateVideoPrep(): void {
+  prepRunId += 1;
+  prepState = "idle";
+  if (loadingFfmpeg) {
+    loadingFfmpeg.terminate();
+    loadingFfmpeg = null;
+  }
   if (ffmpegInstance) {
     ffmpegInstance.terminate();
     ffmpegInstance = null;
-    loadPromise = null;
   }
+  loadPromise = null;
 }
 
 /** @deprecated Use usesAudioOnlyPrep */

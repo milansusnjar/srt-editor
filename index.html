@@ -334,6 +334,11 @@
       cursor: default;
     }
 
+    .sync-video-stage.is-preparing:hover {
+      border-color: #d1d1d6;
+      background: #101114;
+    }
+
     .sync-prep-overlay {
       width: 100%;
       min-height: max(320px, 42vh);
@@ -425,6 +430,35 @@
       display: block;
       width: min(92%, 640px);
       margin: 0 auto 12px;
+    }
+
+    .sync-hidden-audio {
+      display: none;
+    }
+
+    .sync-prep-banner {
+      position: absolute;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      width: min(88%, 520px);
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(29, 29, 31, 0.82);
+      color: #f5f5f7;
+      backdrop-filter: blur(8px);
+      text-align: center;
+    }
+
+    .sync-prep-banner p {
+      margin-bottom: 8px;
+      color: #f5f5f7;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sync-prep-banner .sync-prep-bar {
+      width: 100%;
     }
 
     .sync-video-stage video {
@@ -572,7 +606,8 @@
       min-width: 165px;
     }
 
-    .sync-transport-time span {
+    .sync-transport-time span,
+    .sync-transport-scrub span {
       display: block;
       margin-bottom: 4px;
       color: #86868b;
@@ -586,6 +621,27 @@
       color: #1d1d1f;
       font-size: 13px;
       font-weight: 650;
+    }
+
+    .sync-transport-scrub {
+      display: flex;
+      min-width: min(360px, 100%);
+      flex: 1 1 260px;
+      flex-direction: column;
+      justify-content: center;
+      padding: 10px 12px;
+      border: 1px solid #e5e5ea;
+      border-radius: 8px;
+      background: #fbfbfd;
+    }
+
+    .sync-transport-scrub input[type="range"] {
+      width: 100%;
+      accent-color: #2565AE;
+    }
+
+    .sync-transport-scrub input[type="range"]:disabled {
+      opacity: 0.45;
     }
 
     .sync-transport-stack {
@@ -660,6 +716,20 @@
 
     .sync-controls {
       align-items: stretch;
+    }
+
+    .sync-debug-log pre {
+      max-height: 260px;
+      overflow: auto;
+      margin: 0;
+      padding: 10px;
+      border-radius: 8px;
+      background: #101114;
+      color: #f5f5f7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
     }
 
     .sync-fps-box {
