@@ -5,7 +5,7 @@ export interface PreparedPlayback {
   mode: PlaybackMode;
 }
 
-export type PrepPhase = "loading-tools" | "preparing" | "done";
+export type PrepPhase = "loading-tools" | "preparing" | "preview-ready" | "done";
 
 export interface PrepProgress {
   phase: PrepPhase;

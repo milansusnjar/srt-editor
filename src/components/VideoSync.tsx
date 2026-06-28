@@ -12,7 +12,12 @@ import {
   transformTimestamp,
 } from "../utils/timing";
 import { canPlayNatively, probeVideoFile } from "../utils/videoProbe";
-import { cancelActiveVideoPrep, prepareVideoForBrowser, usesAudioOnlyPrep } from "../utils/videoPrep";
+import {
+  cancelActiveVideoPrep,
+  prepareAudioPreviewForBrowser,
+  prepareVideoForBrowser,
+  usesAudioOnlyPrep,
+} from "../utils/videoPrep";
 import {
   getCachedPreparedVideo,
   getPreparedVideoCacheIndex,
@@ -55,6 +60,7 @@ const FPS_OPTIONS = [
 
 const FFMPEG_TERMINATE_SETTLE_MS = 600;
 const MAX_DEBUG_LOG_LINES = 160;
+const AUDIO_SYNC_DRIFT_TOLERANCE_SECONDS = 0.12;
 
 interface SyncPoint {
   line: number;
@@ -62,6 +68,7 @@ interface SyncPoint {
 }
 
 type SyncMode = "offset" | "two-point";
+type AudioPrepStage = "none" | "preview" | "full-preparing" | "full";
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -89,6 +96,7 @@ export function VideoSync() {
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>("video");
   const [videoName, setVideoName] = useState("");
   const [videoPrepared, setVideoPrepared] = useState(false);
+  const [audioPrepStage, setAudioPrepStage] = useState<AudioPrepStage>("none");
   const [videoLoadPhase, setVideoLoadPhase] = useState<VideoLoadPhase>("idle");
   const [videoPrepProgress, setVideoPrepProgress] = useState(0);
   const [videoPrepMessage, setVideoPrepMessage] = useState("");
@@ -128,16 +136,35 @@ export function VideoSync() {
         : Boolean(videoUrl)
   );
   const videoBusy = videoLoadPhase === "checking" || videoLoadPhase === "loading-tools" || videoLoadPhase === "preparing";
+  const fullAudioBusy = audioPrepStage === "full-preparing";
   const hasVisibleVideo = Boolean(videoUrl) && playbackMode !== "audio";
 
   const getMedia = (): HTMLMediaElement | null =>
     playbackMode === "audio" ? audioRef.current : videoRef.current;
 
+  const isUsingPreviewAudio = () => audioPrepStage === "preview" || audioPrepStage === "full-preparing";
+
+  const canUseAudioAt = (seconds: number) => {
+    const audio = audioRef.current;
+    if (!audio || !isUsingPreviewAudio()) return true;
+    return Number.isFinite(audio.duration) && seconds <= Math.max(0, audio.duration - 0.25);
+  };
+
   const syncAudioToVideo = () => {
     const video = videoRef.current;
     const audio = audioRef.current;
     if (!video || !audio) return;
-    if (Math.abs(video.currentTime - audio.currentTime) > 0.12) {
+    if (!canUseAudioAt(video.currentTime)) {
+      audio.pause();
+      return;
+    }
+    if (audio.ended && isUsingPreviewAudio()) {
+      audio.load();
+      audio.currentTime = video.currentTime;
+      if (!video.paused) void audio.play().catch(() => undefined);
+      return;
+    }
+    if (Math.abs(video.currentTime - audio.currentTime) > AUDIO_SYNC_DRIFT_TOLERANCE_SECONDS) {
       audio.currentTime = video.currentTime;
     }
   };
@@ -145,7 +172,20 @@ export function VideoSync() {
   const setPlaybackTime = (seconds: number) => {
     if (playbackMode === "dual") {
       if (videoRef.current) videoRef.current.currentTime = seconds;
-      if (audioRef.current) audioRef.current.currentTime = seconds;
+      if (audioRef.current) {
+        if (canUseAudioAt(seconds)) {
+          const shouldResumeAudio = Boolean(videoRef.current && !videoRef.current.paused);
+          if (audioRef.current.ended && isUsingPreviewAudio()) {
+            audioRef.current.load();
+          }
+          audioRef.current.currentTime = seconds;
+          if (shouldResumeAudio) {
+            void audioRef.current.play().catch(() => undefined);
+          }
+        } else {
+          audioRef.current.pause();
+        }
+      }
       return;
     }
 
@@ -185,9 +225,15 @@ export function VideoSync() {
 
   useEffect(() => {
     return () => {
-      revokeMediaUrls();
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
     };
-  }, [videoUrl, audioUrl]);
+  }, [videoUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
 
   useEffect(() => {
     const startedAt = performance.now();
@@ -219,6 +265,7 @@ export function VideoSync() {
     }
     setVideoName(file.name);
     setVideoPrepared(prepared);
+    setAudioPrepStage(playback.mode === "audio" && prepared ? "full" : "none");
     setVideoLoadPhase("ready");
     setVideoPrepProgress(1);
     setVideoPrepMessage("");
@@ -237,6 +284,41 @@ export function VideoSync() {
     setVideoError("This browser could not display the raw video, so audio-only preview is active.");
   };
 
+  const applyPreviewPlayback = (playback: PreparedPlayback, file: File) => {
+    revokeMediaUrls();
+    setVideoUrl(URL.createObjectURL(file));
+    setAudioUrl(URL.createObjectURL(playback.blob));
+    setPlaybackMode("dual");
+    setVideoName(file.name);
+    setVideoPrepared(true);
+    setAudioPrepStage("preview");
+    setVideoLoadPhase("ready");
+    setVideoPrepProgress(1);
+    setVideoPrepMessage("Preview audio ready. Full audio is still preparing…");
+    setCurrentMs(0);
+    setDurationMs(0);
+    setVideoError("");
+  };
+
+  const applyFullAudioPlayback = (playback: PreparedPlayback) => {
+    const currentSeconds = videoRef.current?.currentTime ?? currentMs / 1000;
+    const wasPlaying = Boolean(videoRef.current && !videoRef.current.paused);
+    setAudioUrl((currentAudioUrl) => {
+      if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
+      return URL.createObjectURL(playback.blob);
+    });
+    setAudioPrepStage("full");
+    setVideoPrepared(true);
+    setVideoPrepProgress(1);
+    setVideoPrepMessage("");
+    window.setTimeout(() => {
+      if (audioRef.current) {
+        audioRef.current.currentTime = currentSeconds;
+        if (wasPlaying) void audioRef.current.play().catch(() => undefined);
+      }
+    }, 0);
+  };
+
   const loadVideoFile = (file: File) => {
     const loadId = ++videoLoadIdRef.current;
     videoPrepAbortRef.current?.abort();
@@ -252,6 +334,7 @@ export function VideoSync() {
     setPlaybackMode("video");
     setVideoName(file.name);
     setVideoPrepared(false);
+    setAudioPrepStage("none");
     setVideoLoadPhase(audioOnlyPrep ? "loading-tools" : "checking");
     setVideoPrepProgress(0);
     setVideoPrepMessage(audioOnlyPrep ? "Preparing audio for sync…" : "Checking video compatibility…");
@@ -315,6 +398,48 @@ export function VideoSync() {
               ? `${probe.reason}. Preparing audio for sync…`
               : "Preparing audio for sync…",
           );
+        }
+
+        if (audioOnlyPrep) {
+          const preview = await prepareAudioPreviewForBrowser(
+            file,
+            (progress) => {
+              if (loadId !== videoLoadIdRef.current) return;
+              setVideoLoadPhase(progress.phase === "loading-tools" ? "loading-tools" : "preparing");
+              setVideoPrepProgress(progress.progress);
+              setVideoPrepMessage(progress.message);
+            },
+            abortController.signal,
+            addPrepDebug,
+          );
+
+          if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+          applyPreviewPlayback(preview, file);
+          addDebugLog("preview audio ready; starting full audio prep");
+          setAudioPrepStage("full-preparing");
+
+          const prepared = await prepareVideoForBrowser(
+            file,
+            (progress) => {
+              if (loadId !== videoLoadIdRef.current) return;
+              setVideoPrepProgress(progress.progress);
+              setVideoPrepMessage(progress.message);
+            },
+            abortController.signal,
+            addPrepDebug,
+          );
+
+          if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+          await putCachedPreparedVideo(file, prepared);
+          cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
+          cacheIndexRef.current.set(preparedVideoCacheKey(file), {
+            blobSize: prepared.blob.size,
+            mode: prepared.mode,
+            createdAt: Date.now(),
+          });
+          addDebugLog("full audio cache write done");
+          applyFullAudioPlayback(prepared);
+          return;
         }
 
         const prepared = await prepareVideoForBrowser(
@@ -416,10 +541,16 @@ export function VideoSync() {
 
       if (video.paused) {
         video.muted = true;
-        audio.currentTime = video.currentTime;
-        void video.play()
-          .then(() => audio.play())
-          .catch(() => setVideoError("This browser could not start playback for the selected video."));
+        const playVideo = video.play();
+        if (canUseAudioAt(video.currentTime)) {
+          audio.currentTime = video.currentTime;
+          void playVideo
+            .then(() => audio.play())
+            .catch(() => setVideoError("This browser could not start playback for the selected video."));
+        } else {
+          audio.pause();
+          void playVideo.catch(() => setVideoError("This browser could not start playback for the selected video."));
+        }
       } else {
         video.pause();
         audio.pause();
@@ -696,16 +827,16 @@ export function VideoSync() {
                     onTimeUpdate={syncCurrentTime}
                     onSeeked={syncCurrentTime}
                     onLoadedMetadata={handleLoadedMetadata}
-                    onPlay={() => setIsPlaying(true)}
-                    onPause={() => setIsPlaying(false)}
-                    onEnded={() => setIsPlaying(false)}
                     onError={() => setVideoError("Prepared audio could not be played in this browser.")}
                   />
                 )}
               </>
             )}
             {videoBusy && playbackMode === "dual" && (
-              <div class="sync-prep-banner">
+              <div
+                class="sync-prep-banner"
+                style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
+              >
                 <p>{videoPrepMessage}</p>
                 <div class="sync-prep-bar" aria-hidden="true">
                   <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
@@ -723,8 +854,20 @@ export function VideoSync() {
               {videoName}
             </span>
             {videoPrepared && (
-              <span class="sync-prepared-chip" title="A local preview was built for browser playback">
-                {playbackMode === "dual" ? "Synced audio" : playbackMode === "audio" ? "Audio preview" : "Browser copy"}
+              <span
+                class={`sync-prepared-chip${fullAudioBusy ? " is-progress" : ""}`}
+                title="A local preview was built for browser playback"
+                style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
+              >
+                {audioPrepStage === "preview"
+                  ? "Preview audio"
+                  : audioPrepStage === "full-preparing"
+                    ? `Full audio preparing (${Math.round(videoPrepProgress * 100)}%)`
+                    : playbackMode === "dual"
+                      ? "Synced audio"
+                      : playbackMode === "audio"
+                        ? "Audio preview"
+                        : "Browser copy"}
               </span>
             )}
             <button

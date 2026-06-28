@@ -11,6 +11,8 @@ export type { PrepProgress, PreparedPlayback, PlaybackMode } from "./videoPrepTy
 /** Above this size, remux/copy would create a file too large for browser memory. */
 const COPY_SAFE_MAX_BYTES = 150 * 1024 * 1024;
 const MAX_MEMFS_INPUT_BYTES = 750 * 1024 * 1024;
+const AUDIO_PREVIEW_SECONDS = 5 * 60;
+const AUDIO_PREVIEW_MINUTES = AUDIO_PREVIEW_SECONDS / 60;
 
 interface PrepStrategy {
   label: string;
@@ -63,6 +65,20 @@ const AUDIO_ONLY_STRATEGY: PrepStrategy = {
   outputArgs: [
     "-map", "0:a:0",
     "-vn",
+    "-c:a", "aac",
+    "-b:a", "64k",
+    "-ac", "2",
+  ],
+};
+
+const AUDIO_PREVIEW_STRATEGY: PrepStrategy = {
+  ...AUDIO_ONLY_STRATEGY,
+  label: "audio preview",
+  outputName: "preview.m4a",
+  outputArgs: [
+    "-map", "0:a:0",
+    "-vn",
+    "-t", String(AUDIO_PREVIEW_SECONDS),
     "-c:a", "aac",
     "-b:a", "64k",
     "-ac", "2",
@@ -234,6 +250,16 @@ async function runPrepStrategy(
   return ffmpeg.exec(["-i", inputPath, ...strategy.outputArgs, strategy.outputName], undefined, { signal });
 }
 
+async function deleteStaleOutputs(ffmpeg: FFmpeg): Promise<void> {
+  for (const staleOutput of ["output.mp4", "output.m4a", "preview.m4a"]) {
+    try {
+      await ffmpeg.deleteFile(staleOutput);
+    } catch {
+      // no previous output
+    }
+  }
+}
+
 function buildPrepError(logs: FfmpegLogCapture, cause: unknown): Error {
   const detail = logs.lastErrorLine() || logs.tail();
   const base = formatError(cause, "Video preparation failed");
@@ -386,6 +412,99 @@ export async function prepareVideoForBrowser(
     ffmpeg.off("progress", handleProgress);
     logs.detach(ffmpeg);
     onDebug?.({ type: "state", message: "prepare finished" });
+    if (runId === prepRunId) prepState = "idle";
+  }
+}
+
+export async function prepareAudioPreviewForBrowser(
+  file: File,
+  onProgress: (progress: PrepProgress) => void,
+  signal?: AbortSignal,
+  onDebug?: (event: PrepDebugEvent) => void,
+): Promise<PreparedPlayback> {
+  const runId = ++prepRunId;
+  onDebug?.({ type: "state", message: `preview start: ${file.name} (${Math.round(file.size / 1024 / 1024)} MB)` });
+
+  if (!ffmpegInstance?.loaded) {
+    prepState = "loading-tools";
+    onDebug?.({ type: "state", message: "ffmpeg load start" });
+    onProgress({ phase: "loading-tools", progress: 0, message: "Loading video tools…" });
+  } else {
+    onDebug?.({ type: "state", message: "ffmpeg already loaded; reusing worker" });
+  }
+
+  const logs = new FfmpegLogCapture(onDebug);
+  const ffmpeg = await getFFmpeg(() => {
+    onProgress({ phase: "loading-tools", progress: 0.02, message: "Loading video tools…" });
+  });
+
+  onDebug?.({ type: "state", message: "ffmpeg ready" });
+  if (runId === prepRunId) prepState = "preparing";
+  logs.attach(ffmpeg);
+
+  if (signal?.aborted) {
+    onDebug?.({ type: "state", message: "preview aborted before mount" });
+    throw new DOMException("Aborted", "AbortError");
+  }
+
+  let cleanup = async () => {};
+  const handleProgress = ({ progress }: { progress: number }) => {
+    const previewProgress = Math.min(1, progress / 0.05);
+    onProgress({
+      phase: "preparing",
+      progress: 0.08 + previewProgress * 0.9,
+      message: `Preparing preview audio… ${Math.round(previewProgress * 100)}%`,
+    });
+  };
+
+  ffmpeg.on("progress", handleProgress);
+
+  try {
+    onProgress({
+      phase: "preparing",
+      progress: 0.05,
+      message: `Preparing first ${AUDIO_PREVIEW_MINUTES} minutes of audio…`,
+    });
+
+    logs.reset();
+    onDebug?.({ type: "state", message: "preview mount input start" });
+    const mounted = await mountInputFile(ffmpeg, file);
+    cleanup = mounted.cleanup;
+    onDebug?.({ type: "state", message: `preview mount input done: ${mounted.inputPath}` });
+
+    await deleteStaleOutputs(ffmpeg);
+    onDebug?.({
+      type: "state",
+      message: `preview exec start: ffmpeg -i ${mounted.inputPath} ${AUDIO_PREVIEW_STRATEGY.outputArgs.join(" ")} ${AUDIO_PREVIEW_STRATEGY.outputName}`,
+    });
+
+    const exitCode = await runPrepStrategy(ffmpeg, mounted.inputPath, AUDIO_PREVIEW_STRATEGY, signal);
+    onDebug?.({ type: "state", message: `preview exec finished with code ${exitCode}` });
+    if (exitCode !== 0) throw new Error(`ffmpeg exited with code ${exitCode}`);
+
+    onDebug?.({ type: "state", message: `preview read output start: ${AUDIO_PREVIEW_STRATEGY.outputName}` });
+    const data = await ffmpeg.readFile(AUDIO_PREVIEW_STRATEGY.outputName);
+    onDebug?.({ type: "state", message: `preview read output done: ${Math.round((data as Uint8Array).byteLength / 1024 / 1024)} MB` });
+    await ffmpeg.deleteFile(AUDIO_PREVIEW_STRATEGY.outputName);
+    await cleanup();
+    onDebug?.({ type: "state", message: "preview cleanup done" });
+
+    onProgress({ phase: "preview-ready", progress: 1, message: "Preview ready" });
+    return {
+      blob: new Blob([data as BlobPart], { type: AUDIO_PREVIEW_STRATEGY.mimeType }),
+      mode: "audio",
+    };
+  } catch (error) {
+    onDebug?.({ type: "state", message: `preview error: ${formatError(error, "unknown")}` });
+    await deleteStaleOutputs(ffmpeg);
+    await cleanup();
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    if (error instanceof Error && !/allocation failed|RangeError/i.test(error.message)) throw error;
+    throw buildPrepError(logs, error);
+  } finally {
+    ffmpeg.off("progress", handleProgress);
+    logs.detach(ffmpeg);
+    onDebug?.({ type: "state", message: "preview finished" });
     if (runId === prepRunId) prepState = "idle";
   }
 }
