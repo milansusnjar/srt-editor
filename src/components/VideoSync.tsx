@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { SrtFile, Subtitle } from "../types";
 import { detectEncoding, decode, encode } from "../encoding";
-import { formatTimestamp, parseSrt, serializeSrt } from "../srt";
+import { formatTimestamp, parseSrt, parseTimestamp, serializeSrt } from "../srt";
 import { encodingClass, encodingLabel } from "../utils/files";
 import { CloseIcon } from "../utils/icons";
 import {
@@ -25,6 +25,7 @@ import {
   putCachedPreparedVideo,
 } from "../utils/videoPrepCache";
 import { formatError } from "../utils/formatError";
+import { formatShortcut, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
 import type { PlaybackMode, PreparedPlayback, PrepDebugEvent, VideoLoadPhase } from "../utils/videoPrepTypes";
 
 function formatOffset(ms: number): string {
@@ -43,9 +44,72 @@ function cloneSubtitles(subtitles: Subtitle[]): Subtitle[] {
   return subtitles.map((sub) => ({ ...sub, lines: [...sub.lines] }));
 }
 
+function subtitlesEqual(a: Subtitle[], b: Subtitle[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((sub, i) => {
+    const other = b[i];
+    return sub.startMs === other.startMs &&
+      sub.endMs === other.endMs &&
+      sub.lines.join("\n") === other.lines.join("\n");
+  });
+}
+
 function subtitleOptionLabel(subtitle: Subtitle, line: number): string {
   const text = subtitle.lines.join(" / ").replace(/\s+/g, " ").trim() || "(empty subtitle)";
   return `${text.slice(0, 90)}${text.length > 90 ? "..." : ""} - #${line}`;
+}
+
+function stripSubtitleTags(text: string): string {
+  return text
+    .replace(/<\/?(?:b|i|u|font)(?: [^>]*)?\s*>/gi, "")
+    .replace(/\{\/?\s*[biu]\s*}/gi, "");
+}
+
+function subtitleChars(subtitle: Subtitle): number {
+  return stripSubtitleTags(subtitle.lines.join("")).length;
+}
+
+function subtitleCps(subtitle: Subtitle): number {
+  const duration = Math.max(0, subtitle.endMs - subtitle.startMs) / 1000;
+  return duration > 0 ? subtitleChars(subtitle) / duration : 0;
+}
+
+function splitIntoBalancedLines(text: string): string[] {
+  const words = text.split(/\s+/).filter((word) => word.length > 0);
+  if (words.length <= 1) return [text.trim()];
+
+  const totalVisible = stripSubtitleTags(text).length;
+  const target = totalVisible / 2;
+  let bestIndex = 0;
+  let bestDiff = Infinity;
+  let visibleBeforeBreak = 0;
+
+  for (let i = 0; i < words.length - 1; i++) {
+    visibleBeforeBreak += stripSubtitleTags(words[i]).length;
+    if (i > 0) visibleBeforeBreak++;
+    const diff = Math.abs(visibleBeforeBreak - target);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIndex = i;
+    }
+  }
+
+  return [
+    words.slice(0, bestIndex + 1).join(" "),
+    words.slice(bestIndex + 1).join(" "),
+  ];
+}
+
+function parseEditableTimestamp(value: string): number | null {
+  try {
+    return parseTimestamp(value.trim().replace(/\./g, ","));
+  } catch {
+    return null;
+  }
+}
+
+function reindexSubtitles(subtitles: Subtitle[]): Subtitle[] {
+  return subtitles.map((sub, i) => ({ ...sub, index: i + 1 }));
 }
 
 const FPS_23976 = 24000 / 1001;
@@ -61,6 +125,10 @@ const FPS_OPTIONS = [
 const FFMPEG_TERMINATE_SETTLE_MS = 600;
 const MAX_DEBUG_LOG_LINES = 160;
 const AUDIO_SYNC_DRIFT_TOLERANCE_SECONDS = 0.12;
+const SHORTCUTS = {
+  mergeSelected: { id: "mergeSelected", key: "k", primary: true },
+  smartBalance: { id: "smartBalance", key: "e", primary: true },
+} satisfies Record<string, ShortcutBinding>;
 
 interface SyncPoint {
   line: number;
@@ -116,18 +184,47 @@ export function VideoSync() {
   const [subtitleError, setSubtitleError] = useState("");
   const [videoDragover, setVideoDragover] = useState(false);
   const [subtitleDragover, setSubtitleDragover] = useState(false);
+  const [selectedSubtitleIndexes, setSelectedSubtitleIndexes] = useState<Set<number>>(new Set());
+  const [lastSelectedSubtitleIndex, setLastSelectedSubtitleIndex] = useState<number | null>(null);
+  const [mergeUndoSubtitles, setMergeUndoSubtitles] = useState<Subtitle[] | null>(null);
+  const [activeCpsThreshold, setActiveCpsThreshold] = useState<number | null>(null);
+  const [activeCpsCursor, setActiveCpsCursor] = useState(-1);
 
   const timingTransform = { subtitleFps, videoFps, offsetMs, customScale };
   const timingScale = getTransformScale(timingTransform);
-  const pointASubtitle = subtitleFile?.originalSubtitles[syncPointA.line - 1] ?? null;
-  const pointBSubtitle = subtitleFile?.originalSubtitles[syncPointB.line - 1] ?? null;
-  const activeSubtitle = subtitleFile?.originalSubtitles.find((sub) => {
+  const editableSubtitles = subtitleFile?.subtitles ?? [];
+  const hasSubtitleEdits = subtitleFile ? !subtitlesEqual(subtitleFile.subtitles, subtitleFile.originalSubtitles) : false;
+  const pointASubtitle = editableSubtitles[syncPointA.line - 1] ?? null;
+  const pointBSubtitle = editableSubtitles[syncPointB.line - 1] ?? null;
+  const activeSubtitle = editableSubtitles.find((sub) => {
     const startMs = transformTimestamp(sub.startMs, timingTransform);
     const endMs = transformTimestamp(sub.endMs, timingTransform);
     return currentMs >= startMs && currentMs <= endMs;
   },
   ) ?? null;
-  const canDownload = Boolean(subtitleFile && (offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001));
+  const activeSubtitleIndex = activeSubtitle ? editableSubtitles.indexOf(activeSubtitle) : -1;
+  const highCpsCounts = useMemo(() => ({
+    24: editableSubtitles.filter((sub) => subtitleCps(sub) > 24).length,
+    25: editableSubtitles.filter((sub) => subtitleCps(sub) > 25).length,
+    30: editableSubtitles.filter((sub) => subtitleCps(sub) > 30).length,
+  }), [editableSubtitles]);
+  const activeCpsMatches = useMemo(
+    () => activeCpsThreshold === null
+      ? []
+      : editableSubtitles
+        .map((sub, index) => ({ index, cps: subtitleCps(sub) }))
+        .filter((item) => item.cps > activeCpsThreshold)
+        .map((item) => item.index),
+    [activeCpsThreshold, editableSubtitles],
+  );
+  const selectedIndexes = useMemo(
+    () => [...selectedSubtitleIndexes].filter((index) => index >= 0 && index < editableSubtitles.length).sort((a, b) => a - b),
+    [selectedSubtitleIndexes, editableSubtitles.length],
+  );
+  const selectedRowsAreContiguous = selectedIndexes.length > 1 &&
+    selectedIndexes.every((index, i) => i === 0 || index === selectedIndexes[i - 1] + 1);
+  const canMergeSelectedRows = selectedRowsAreContiguous;
+  const canDownload = Boolean(subtitleFile && (hasSubtitleEdits || offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001));
   const mediaReady = videoLoadPhase === "ready" && (
     playbackMode === "dual"
       ? Boolean(videoUrl && audioUrl)
@@ -251,6 +348,23 @@ export function VideoSync() {
   useEffect(() => {
     setCustomScale(null);
   }, [syncMode]);
+
+  useEffect(() => {
+    setSelectedSubtitleIndexes((prev) => {
+      const next = new Set([...prev].filter((index) => index < editableSubtitles.length));
+      return next.size === prev.size ? prev : next;
+    });
+    setLastSelectedSubtitleIndex((prev) =>
+      prev !== null && prev >= editableSubtitles.length ? null : prev,
+    );
+  }, [editableSubtitles.length]);
+
+  useEffect(() => {
+    if (activeCpsThreshold !== null && activeCpsMatches.length === 0) {
+      setActiveCpsThreshold(null);
+      setActiveCpsCursor(-1);
+    }
+  }, [activeCpsMatches.length, activeCpsThreshold]);
 
   const applyPreparedPlayback = (playback: PreparedPlayback, file: File, prepared: boolean) => {
     revokeMediaUrls();
@@ -502,6 +616,9 @@ export function VideoSync() {
         });
         setOffsetMs(0);
         setCustomScale(null);
+        setSelectedSubtitleIndexes(new Set());
+        setLastSelectedSubtitleIndex(null);
+        setMergeUndoSubtitles(null);
         setSyncPointA({ line: 1, videoMs: null });
         setSyncPointB({ line: Math.max(1, subtitles.length), videoMs: null });
         setSubtitleError("");
@@ -594,7 +711,7 @@ export function VideoSync() {
   };
 
   const clampLine = (line: number): number => {
-    const count = subtitleFile?.originalSubtitles.length ?? 1;
+    const count = editableSubtitles.length || 1;
     return Math.min(count, Math.max(1, line || 1));
   };
 
@@ -625,6 +742,146 @@ export function VideoSync() {
     setPlaybackTime(Math.max(0, targetMs) / 1000);
     setCurrentMs(Math.max(0, targetMs));
   };
+
+  const updateSubtitleAt = (index: number, patch: Partial<Subtitle>) => {
+    if (!subtitleFile) return;
+    const subtitles = subtitleFile.subtitles.map((sub, i) =>
+      i === index ? { ...sub, ...patch } : sub,
+    );
+    setMergeUndoSubtitles(null);
+    setSubtitleFile({ ...subtitleFile, subtitles });
+  };
+
+  const seekToSubtitle = (index: number) => {
+    const subtitle = editableSubtitles[index];
+    if (!subtitle) return;
+    const targetMs = Math.max(0, transformTimestamp(subtitle.startMs, timingTransform));
+    setPlaybackTime(targetMs / 1000);
+    setCurrentMs(targetMs);
+  };
+
+  const focusSubtitleRow = (index: number) => {
+    seekToSubtitle(index);
+    setSelectedSubtitleIndexes(new Set([index]));
+    setLastSelectedSubtitleIndex(index);
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-subtitle-row="${index}"]`)?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
+    });
+  };
+
+  const cycleCpsThreshold = (threshold: number) => {
+    const matches = editableSubtitles
+      .map((sub, index) => ({ index, cps: subtitleCps(sub) }))
+      .filter((item) => item.cps > threshold)
+      .map((item) => item.index);
+    if (matches.length === 0) return;
+
+    const sameThreshold = activeCpsThreshold === threshold;
+    const nextCursor = sameThreshold ? (activeCpsCursor + 1) % matches.length : 0;
+    setActiveCpsThreshold(threshold);
+    setActiveCpsCursor(nextCursor);
+    focusSubtitleRow(matches[nextCursor]);
+  };
+
+  const selectSubtitleRow = (index: number, event: MouseEvent) => {
+    seekToSubtitle(index);
+
+    if (event.shiftKey && lastSelectedSubtitleIndex !== null) {
+      const start = Math.min(lastSelectedSubtitleIndex, index);
+      const end = Math.max(lastSelectedSubtitleIndex, index);
+      setSelectedSubtitleIndexes(new Set(Array.from({ length: end - start + 1 }, (_, i) => start + i)));
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey) {
+      setSelectedSubtitleIndexes((prev) => {
+        const next = new Set(prev);
+        if (next.has(index)) next.delete(index);
+        else next.add(index);
+        return next;
+      });
+      setLastSelectedSubtitleIndex(index);
+      return;
+    }
+
+    setSelectedSubtitleIndexes(new Set([index]));
+    setLastSelectedSubtitleIndex(index);
+  };
+
+  const mergeSelectedSubtitles = () => {
+    if (!subtitleFile || !canMergeSelectedRows) {
+      setSubtitleError("Select two or more adjacent subtitle rows to merge.");
+      return;
+    }
+
+    const firstIndex = selectedIndexes[0];
+    const lastIndex = selectedIndexes[selectedIndexes.length - 1];
+    const selected = subtitleFile.subtitles.slice(firstIndex, lastIndex + 1);
+    const merged: Subtitle = {
+      ...selected[0],
+      endMs: selected[selected.length - 1].endMs,
+      lines: [selected.map((sub) => sub.lines.join(" ").trim()).filter(Boolean).join(" ")],
+    };
+
+    const subtitles = [
+      ...subtitleFile.subtitles.slice(0, firstIndex),
+      merged,
+      ...subtitleFile.subtitles.slice(lastIndex + 1),
+    ];
+    const nextSubtitles = reindexSubtitles(subtitles);
+    setMergeUndoSubtitles(cloneSubtitles(subtitleFile.subtitles));
+    setSubtitleFile({ ...subtitleFile, subtitles: nextSubtitles });
+    setSyncPointA((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
+    setSyncPointB((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
+    setSelectedSubtitleIndexes(new Set([firstIndex]));
+    setLastSelectedSubtitleIndex(firstIndex);
+    setSubtitleError("");
+  };
+
+  const undoMerge = () => {
+    if (!subtitleFile || !mergeUndoSubtitles) return;
+    setSubtitleFile({ ...subtitleFile, subtitles: cloneSubtitles(mergeUndoSubtitles) });
+    setMergeUndoSubtitles(null);
+    setSelectedSubtitleIndexes(new Set());
+    setLastSelectedSubtitleIndex(null);
+    setSubtitleError("");
+  };
+
+  const smartBalanceSelectedSubtitle = () => {
+    if (!subtitleFile) return;
+    const index = selectedIndexes[0] ?? activeSubtitleIndex;
+    if (index < 0) {
+      setSubtitleError("Select a subtitle row to balance.");
+      return;
+    }
+
+    const subtitle = subtitleFile.subtitles[index];
+    const text = subtitle.lines.join(" ").replace(/\s+/g, " ").trim();
+    if (!text) return;
+
+    updateSubtitleAt(index, { lines: splitIntoBalancedLines(text) });
+    focusSubtitleRow(index);
+    setSubtitleError("");
+  };
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
+        event.preventDefault();
+        mergeSelectedSubtitles();
+      }
+      if (matchesShortcut(event, SHORTCUTS.smartBalance)) {
+        event.preventDefault();
+        smartBalanceSelectedSubtitle();
+      }
+    };
+
+    document.addEventListener("keydown", handleShortcut);
+    return () => document.removeEventListener("keydown", handleShortcut);
+  });
 
   const applySync = () => {
     if (!pointASubtitle || syncPointA.videoMs === null) {
@@ -669,7 +926,7 @@ export function VideoSync() {
   const downloadSyncedSubtitle = () => {
     if (!subtitleFile) return;
 
-    const transformed = transformSubtitles(cloneSubtitles(subtitleFile.originalSubtitles), timingTransform);
+    const transformed = transformSubtitles(cloneSubtitles(subtitleFile.subtitles), timingTransform);
     const output = serializeSrt(transformed);
     const bytes = encode(output, subtitleFile.encoding);
     const blob = new Blob([bytes as unknown as ArrayBuffer], { type: "application/octet-stream" });
@@ -703,6 +960,9 @@ export function VideoSync() {
               onClick={(e) => {
                 e.stopPropagation();
                 setSubtitleFile(null);
+                setSelectedSubtitleIndexes(new Set());
+                setLastSelectedSubtitleIndex(null);
+                setMergeUndoSubtitles(null);
                 setOffsetMs(0);
                 setCustomScale(null);
                 setSyncPointA({ line: 1, videoMs: null });
@@ -735,256 +995,386 @@ export function VideoSync() {
         />
       </div>
 
-      <div
-        class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}`}
-        role={!videoUrl && !audioUrl && !videoBusy ? "button" : undefined}
-        tabIndex={!videoUrl && !audioUrl && !videoBusy ? 0 : undefined}
-        onClick={() => {
-          if (!videoUrl && !audioUrl && !videoBusy) videoInputRef.current?.click();
-        }}
-        onKeyDown={(e) => {
-          if (!videoUrl && !audioUrl && !videoBusy && (e.key === "Enter" || e.key === " ")) {
-            e.preventDefault();
-            videoInputRef.current?.click();
-          }
-        }}
-        onDragOver={(e) => { e.preventDefault(); setVideoDragover(true); }}
-        onDragLeave={() => setVideoDragover(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setVideoDragover(false);
-          const file = e.dataTransfer?.files[0];
-          if (file) loadVideoFile(file);
-        }}
-      >
-        {videoBusy && !hasVisibleVideo ? (
-          <div class="sync-prep-overlay">
-            <p class="sync-prep-title">Preparing video for playback</p>
-            <p class="sync-prep-message">{videoPrepMessage}</p>
-            <div class="sync-prep-bar" aria-hidden="true">
-              <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
+      <div class="sync-top-row">
+        <div class="sync-media-column">
+          <div
+            class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}`}
+            role={!videoUrl && !audioUrl && !videoBusy ? "button" : undefined}
+            tabIndex={!videoUrl && !audioUrl && !videoBusy ? 0 : undefined}
+            onClick={() => {
+              if (!videoUrl && !audioUrl && !videoBusy) videoInputRef.current?.click();
+            }}
+            onKeyDown={(e) => {
+              if (!videoUrl && !audioUrl && !videoBusy && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                videoInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => { e.preventDefault(); setVideoDragover(true); }}
+            onDragLeave={() => setVideoDragover(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setVideoDragover(false);
+              const file = e.dataTransfer?.files[0];
+              if (file) loadVideoFile(file);
+            }}
+          >
+          {videoBusy && !hasVisibleVideo ? (
+            <div class="sync-prep-overlay">
+              <p class="sync-prep-title">Preparing video for playback</p>
+              <p class="sync-prep-message">{videoPrepMessage}</p>
+              <div class="sync-prep-bar" aria-hidden="true">
+                <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
+              </div>
+              <p class="sync-prep-hint">
+                Large files use audio-only prep — no video re-encode. Listen, match subtitles, download the .srt.
+                Your source file is not modified.
+              </p>
             </div>
-            <p class="sync-prep-hint">
-              Large files use audio-only prep — no video re-encode. Listen, match subtitles, download the .srt.
-              Your source file is not modified.
-            </p>
-          </div>
-        ) : mediaReady || hasVisibleVideo ? (
-          <>
-            {playbackMode === "audio" ? (
-              <>
-                <div class="sync-audio-stage">
-                  <p class="sync-audio-label">Audio preview</p>
-                  <p class="sync-audio-hint">Video is not re-encoded. Sync by listening and reading the subtitles below.</p>
-                </div>
-                <audio
-                  ref={audioRef}
-                  src={audioUrl!}
-                  controls
-                  preload="metadata"
-                  class="sync-audio-element"
-                  onTimeUpdate={syncCurrentTime}
-                  onSeeked={syncCurrentTime}
-                  onLoadedMetadata={handleLoadedMetadata}
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => setIsPlaying(false)}
-                  onError={() => setVideoError("Prepared audio could not be played in this browser.")}
-                />
-              </>
-            ) : (
-              <>
-                <video
-                  ref={videoRef}
-                  src={videoUrl!}
-                  muted={playbackMode === "dual"}
-                  controls={playbackMode !== "dual"}
-                  preload="metadata"
-                  onTimeUpdate={syncCurrentTime}
-                  onSeeked={syncCurrentTime}
-                  onLoadedMetadata={handleLoadedMetadata}
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => setIsPlaying(false)}
-                  onError={() => {
-                    if (playbackMode === "dual" && audioUrl) {
-                      fallbackToAudioOnly();
-                      return;
-                    }
-                    if (videoPrepared) {
-                      setVideoError("Prepared video could not be played in this browser.");
-                    } else {
-                      setVideoError("This browser could not play the selected video file.");
-                    }
-                  }}
-                />
-                {playbackMode === "dual" && (
+          ) : mediaReady || hasVisibleVideo ? (
+            <>
+              {playbackMode === "audio" ? (
+                <>
+                  <div class="sync-audio-stage">
+                    <p class="sync-audio-label">Audio preview</p>
+                    <p class="sync-audio-hint">Video is not re-encoded. Sync by listening and reading the subtitles below.</p>
+                  </div>
                   <audio
                     ref={audioRef}
-                    src={audioUrl ?? undefined}
+                    src={audioUrl!}
+                    controls
                     preload="metadata"
-                    class="sync-hidden-audio"
+                    class="sync-audio-element"
                     onTimeUpdate={syncCurrentTime}
                     onSeeked={syncCurrentTime}
                     onLoadedMetadata={handleLoadedMetadata}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => setIsPlaying(false)}
                     onError={() => setVideoError("Prepared audio could not be played in this browser.")}
                   />
-                )}
-              </>
-            )}
-            {videoBusy && playbackMode === "dual" && (
-              <div
-                class="sync-prep-banner"
-                style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
-              >
-                <p>{videoPrepMessage}</p>
-                <div class="sync-prep-bar" aria-hidden="true">
-                  <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
+                </>
+              ) : (
+                <>
+                  <video
+                    ref={videoRef}
+                    src={videoUrl!}
+                    muted={playbackMode === "dual"}
+                    controls={playbackMode !== "dual"}
+                    preload="metadata"
+                    onTimeUpdate={syncCurrentTime}
+                    onSeeked={syncCurrentTime}
+                    onLoadedMetadata={handleLoadedMetadata}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => setIsPlaying(false)}
+                    onError={() => {
+                      if (playbackMode === "dual" && audioUrl) {
+                        fallbackToAudioOnly();
+                        return;
+                      }
+                      if (videoPrepared) {
+                        setVideoError("Prepared video could not be played in this browser.");
+                      } else {
+                        setVideoError("This browser could not play the selected video file.");
+                      }
+                    }}
+                  />
+                  {playbackMode === "dual" && (
+                    <audio
+                      ref={audioRef}
+                      src={audioUrl ?? undefined}
+                      preload="metadata"
+                      class="sync-hidden-audio"
+                      onTimeUpdate={syncCurrentTime}
+                      onSeeked={syncCurrentTime}
+                      onLoadedMetadata={handleLoadedMetadata}
+                      onError={() => setVideoError("Prepared audio could not be played in this browser.")}
+                    />
+                  )}
+                </>
+              )}
+              {videoBusy && playbackMode === "dual" && (
+                <div
+                  class="sync-prep-banner"
+                  style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
+                >
+                  <p>{videoPrepMessage}</p>
+                  <div class="sync-prep-bar" aria-hidden="true">
+                    <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
+                  </div>
                 </div>
-              </div>
-            )}
-            {activeSubtitle && (
-              <div class="sync-video-subtitle">
-                {activeSubtitle.lines.map((line, index) => (
-                  <span key={`${index}-${line}`}>{line}</span>
-                ))}
-              </div>
-            )}
-            <span class="sync-file-chip" title={videoName}>
-              {videoName}
-            </span>
-            {videoPrepared && (
-              <span
-                class={`sync-prepared-chip${fullAudioBusy ? " is-progress" : ""}`}
-                title="A local preview was built for browser playback"
-                style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
-              >
-                {audioPrepStage === "preview"
-                  ? "Preview audio"
-                  : audioPrepStage === "full-preparing"
-                    ? `Full audio preparing (${Math.round(videoPrepProgress * 100)}%)`
-                    : playbackMode === "dual"
-                      ? "Synced audio"
-                      : playbackMode === "audio"
-                        ? "Audio preview"
-                        : "Browser copy"}
+              )}
+              {activeSubtitle && (
+                <div class="sync-video-subtitle">
+                  {activeSubtitle.lines.map((line, index) => (
+                    <span key={`${index}-${line}`}>{line}</span>
+                  ))}
+                </div>
+              )}
+              <span class="sync-file-chip" title={videoName}>
+                {videoName}
               </span>
-            )}
-            <button
-              class="sync-replace-video"
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                videoInputRef.current?.click();
-              }}
-            >
-              Replace Video
-            </button>
-          </>
-        ) : (
-          <div class="sync-empty-stage">
-            <p>Drop video file here</p>
-            <p class="hint">or choose a source</p>
-          </div>
-        )}
-        <input
-          ref={videoInputRef}
-          type="file"
-          accept="video/*,.mkv,.mp4,.m4v,.mov,.webm,.avi"
-          style={{ display: "none" }}
-          onChange={() => {
-            const file = videoInputRef.current?.files?.[0];
-            if (file) loadVideoFile(file);
-            if (videoInputRef.current) videoInputRef.current.value = "";
-          }}
-        />
-      </div>
-
-      <div class="sync-transport">
-        <button
-          class="btn-primary"
-          type="button"
-          disabled={!mediaReady}
-          onClick={togglePlayback}
-        >
-          {isPlaying ? "Pause" : "Play"}
-        </button>
-        <div class="sync-transport-time">
-          <span>{playbackMode === "audio" ? "Audio Time" : "Video Time"}</span>
-          <strong>{formatTimestamp(currentMs)}</strong>
-        </div>
-        <label class="sync-transport-scrub">
-          <span>{durationMs > 0 ? formatTimestamp(durationMs) : "--:--:--,---"}</span>
+              {videoPrepared && (
+                <span
+                  class={`sync-prepared-chip${fullAudioBusy ? " is-progress" : ""}`}
+                  title="A local preview was built for browser playback"
+                  style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
+                >
+                  {audioPrepStage === "preview"
+                    ? "Preview audio"
+                    : audioPrepStage === "full-preparing"
+                      ? `Full audio preparing (${Math.round(videoPrepProgress * 100)}%)`
+                      : playbackMode === "dual"
+                        ? "Synced audio"
+                        : playbackMode === "audio"
+                          ? "Audio preview"
+                          : "Browser copy"}
+                </span>
+              )}
+              <button
+                class="sync-replace-video"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  videoInputRef.current?.click();
+                }}
+              >
+                Replace Video
+              </button>
+            </>
+          ) : (
+            <div class="sync-empty-stage">
+              <p>Drop video file here</p>
+              <p class="hint">or choose a source</p>
+            </div>
+          )}
           <input
-            type="range"
-            min={0}
-            max={Math.max(durationMs, 1)}
-            step={100}
-            value={Math.min(currentMs, Math.max(durationMs, 1))}
-            disabled={!mediaReady || durationMs <= 0}
-            onInput={(e) => seekToMs(parseInt((e.target as HTMLInputElement).value || "0"))}
+            ref={videoInputRef}
+            type="file"
+            accept="video/*,.mkv,.mp4,.m4v,.mov,.webm,.avi"
+            style={{ display: "none" }}
+            onChange={() => {
+              const file = videoInputRef.current?.files?.[0];
+              if (file) loadVideoFile(file);
+              if (videoInputRef.current) videoInputRef.current.value = "";
+            }}
           />
-        </label>
-        <div class="sync-transport-stack">
-          <button type="button" disabled={!mediaReady} onClick={() => seekBy(-100)}>-100ms</button>
-          <button type="button" disabled={!mediaReady} onClick={() => seekBy(100)}>+100ms</button>
+          </div>
+
+          <div class="sync-transport">
+            <button
+              class="btn-primary"
+              type="button"
+              disabled={!mediaReady}
+              onClick={togglePlayback}
+            >
+              {isPlaying ? "Pause" : "Play"}
+            </button>
+            <div class="sync-transport-time">
+              <span>{playbackMode === "audio" ? "Audio Time" : "Video Time"}</span>
+              <strong>{formatTimestamp(currentMs)}</strong>
+            </div>
+            <label class="sync-transport-scrub">
+              <span>{durationMs > 0 ? formatTimestamp(durationMs) : "--:--:--,---"}</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(durationMs, 1)}
+                step={100}
+                value={Math.min(currentMs, Math.max(durationMs, 1))}
+                disabled={!mediaReady || durationMs <= 0}
+                onInput={(e) => seekToMs(parseInt((e.target as HTMLInputElement).value || "0"))}
+              />
+            </label>
+            <div class="sync-transport-stack">
+              <button type="button" disabled={!mediaReady} onClick={() => seekBy(-100)}>-100ms</button>
+              <button type="button" disabled={!mediaReady} onClick={() => seekBy(100)}>+100ms</button>
+            </div>
+            <div class="sync-transport-stack">
+              <button type="button" disabled={!mediaReady} onClick={() => seekBy(-1000)}>-1s</button>
+              <button type="button" disabled={!mediaReady} onClick={() => seekBy(1000)}>+1s</button>
+            </div>
+          </div>
         </div>
-        <div class="sync-transport-stack">
-          <button type="button" disabled={!mediaReady} onClick={() => seekBy(-1000)}>-1s</button>
-          <button type="button" disabled={!mediaReady} onClick={() => seekBy(1000)}>+1s</button>
-        </div>
+
+        <aside class="sync-side-panels">
+          <details class="sync-panel sync-controls" open>
+            <summary>FPS</summary>
+            <div class="sync-panel-body sync-fps-box">
+              <label class="sync-fps-input">
+                <em>Subtitle was made for</em>
+                <select
+                  value={subtitleFps}
+                  onChange={(e) => setSubtitleFpsPreset(parseFloat((e.target as HTMLSelectElement).value))}
+                >
+                  {FPS_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label class="sync-fps-input">
+                <em>Current video FPS</em>
+                <select
+                  value={videoFps}
+                  onChange={(e) => setVideoFpsPreset(parseFloat((e.target as HTMLSelectElement).value))}
+                >
+                  {FPS_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                class="btn-secondary sync-fps-reset"
+                type="button"
+                disabled={customScale === null}
+                onClick={() => setCustomScale(null)}
+              >
+                Use these FPS values
+              </button>
+            </div>
+          </details>
+
+          {debugLog.length > 0 && (
+            <details class="sync-panel sync-debug-log">
+              <summary>DEBUG LOG</summary>
+              <div class="sync-panel-body">
+                <pre>{debugLog.join("\n")}</pre>
+              </div>
+            </details>
+          )}
+        </aside>
       </div>
 
-      {videoError && <p class="sync-error">{videoError}</p>}
-
-      {debugLog.length > 0 && (
-        <details class="sync-panel sync-debug-log">
-          <summary>DEBUG LOG</summary>
-          <div class="sync-panel-body">
-            <pre>{debugLog.join("\n")}</pre>
+      {subtitleFile ? (
+        <section class="sync-subtitle-grid" aria-label="Subtitle lines">
+          <div class="sync-grid-header">
+            <div>
+              <strong>Subtitle lines</strong>
+              <span>
+                {editableSubtitles.length} lines
+                {selectedIndexes.length > 0 ? ` / ${selectedIndexes.length} selected` : ""}
+              </span>
+            </div>
+            <div class="sync-grid-shortcuts">
+              <span>Merge {formatShortcut(SHORTCUTS.mergeSelected)}</span>
+              <span>Balance {formatShortcut(SHORTCUTS.smartBalance)}</span>
+              <button
+                type="button"
+                disabled={!mergeUndoSubtitles}
+                onClick={undoMerge}
+              >
+                Undo merge
+              </button>
+            </div>
+            <div class="sync-cps-summary" title="Counts above CPS thresholds">
+              {[24, 25, 30].map((threshold) => (
+                <button
+                  key={threshold}
+                  type="button"
+                  class={activeCpsThreshold === threshold ? "active" : ""}
+                  disabled={highCpsCounts[threshold as 24 | 25 | 30] === 0}
+                  onClick={() => cycleCpsThreshold(threshold)}
+                >
+                  &gt;{threshold} CPS <b>{highCpsCounts[threshold as 24 | 25 | 30]}</b>
+                </button>
+              ))}
+            </div>
           </div>
-        </details>
+          <div class="sync-grid-table-wrap">
+            <table class="sync-grid-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Start</th>
+                  <th>End</th>
+                  <th>Dur</th>
+                  <th>CPS</th>
+                  <th>Text</th>
+                </tr>
+              </thead>
+              <tbody>
+                {editableSubtitles.map((subtitle, index) => {
+                  const transformedStart = transformTimestamp(subtitle.startMs, timingTransform);
+                  const transformedEnd = transformTimestamp(subtitle.endMs, timingTransform);
+                  const durationMs = Math.max(0, subtitle.endMs - subtitle.startMs);
+                  const cps = subtitleCps(subtitle);
+                  const active = index === activeSubtitleIndex;
+                  const selected = selectedSubtitleIndexes.has(index);
+                  return (
+                    <tr
+                      key={subtitle.index}
+                      data-subtitle-row={index}
+                      class={`${active ? "is-active" : ""} ${selected ? "is-selected" : ""} ${activeCpsThreshold !== null && cps > activeCpsThreshold ? "is-cps-marked" : ""} ${cps > 30 ? "is-hot" : cps > 24 ? "is-warn" : ""}`}
+                      onClick={(e) => selectSubtitleRow(index, e)}
+                    >
+                      <td class="sync-grid-index">
+                        {activeCpsThreshold !== null && cps > activeCpsThreshold && (
+                          <span class="sync-cps-marker" title={`Above ${activeCpsThreshold} CPS`}>!</span>
+                        )}
+                        {subtitle.index}
+                      </td>
+                      <td>
+                        <input
+                          key={`start-${subtitle.index}-${subtitle.startMs}`}
+                          class="sync-grid-time"
+                          defaultValue={formatTimestamp(subtitle.startMs)}
+                          title={`Preview: ${formatTimestamp(Math.max(0, transformedStart))}`}
+                          onFocus={() => seekToSubtitle(index)}
+                          onBlur={(e) => {
+                            const startMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
+                            if (startMs !== null) updateSubtitleAt(index, { startMs });
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          key={`end-${subtitle.index}-${subtitle.endMs}`}
+                          class="sync-grid-time"
+                          defaultValue={formatTimestamp(subtitle.endMs)}
+                          title={`Preview: ${formatTimestamp(Math.max(0, transformedEnd))}`}
+                          onFocus={() => seekToSubtitle(index)}
+                          onBlur={(e) => {
+                            const endMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
+                            if (endMs !== null) updateSubtitleAt(index, { endMs });
+                          }}
+                        />
+                      </td>
+                      <td>{(durationMs / 1000).toFixed(2)}s</td>
+                      <td><span class="sync-grid-cps">{cps.toFixed(1)}</span></td>
+                      <td>
+                        <textarea
+                          class="sync-grid-text"
+                          value={subtitle.lines.join("\n")}
+                          onFocus={() => seekToSubtitle(index)}
+                          onInput={(e) => {
+                            const lines = (e.currentTarget as HTMLTextAreaElement).value
+                              .replace(/\r\n/g, "\n")
+                              .replace(/\r/g, "\n")
+                              .split("\n");
+                            updateSubtitleAt(index, { lines });
+                          }}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
+        <section class="sync-subtitle-grid sync-subtitle-grid-empty" aria-label="Subtitle lines">
+          <strong>Subtitle lines</strong>
+          <span>Load an .srt file to show the editable subtitle grid here.</span>
+        </section>
       )}
 
-      <details class="sync-panel sync-controls">
-        <summary>FPS</summary>
-        <div class="sync-panel-body sync-fps-box">
-          <label class="sync-fps-input">
-            <em>Subtitle was made for</em>
-            <select
-              value={subtitleFps}
-              onChange={(e) => setSubtitleFpsPreset(parseFloat((e.target as HTMLSelectElement).value))}
-            >
-              {FPS_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label class="sync-fps-input">
-            <em>Current video FPS</em>
-            <select
-              value={videoFps}
-              onChange={(e) => setVideoFpsPreset(parseFloat((e.target as HTMLSelectElement).value))}
-            >
-              {FPS_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            class="btn-secondary sync-fps-reset"
-            type="button"
-            disabled={customScale === null}
-            onClick={() => setCustomScale(null)}
-          >
-            Use these FPS values
-          </button>
-        </div>
-      </details>
+      {videoError && <p class="sync-error">{videoError}</p>}
 
       {subtitleError && <p class="sync-error">{subtitleError}</p>}
 
@@ -1021,7 +1411,7 @@ export function VideoSync() {
               value={syncPointA.line}
               onChange={(e) => updateSyncPointLine("a", parseInt((e.target as HTMLSelectElement).value || "1"))}
             >
-              {(subtitleFile?.originalSubtitles ?? []).map((subtitle, index) => (
+              {editableSubtitles.map((subtitle, index) => (
                 <option key={index + 1} value={index + 1}>
                   {subtitleOptionLabel(subtitle, index + 1)}
                 </option>
@@ -1064,7 +1454,7 @@ export function VideoSync() {
                 value={syncPointB.line}
                 onChange={(e) => updateSyncPointLine("b", parseInt((e.target as HTMLSelectElement).value || "1"))}
               >
-                {(subtitleFile?.originalSubtitles ?? []).map((subtitle, index) => (
+                {editableSubtitles.map((subtitle, index) => (
                   <option key={index + 1} value={index + 1}>
                     {subtitleOptionLabel(subtitle, index + 1)}
                   </option>
@@ -1124,7 +1514,7 @@ export function VideoSync() {
           disabled={!canDownload}
           onClick={downloadSyncedSubtitle}
         >
-          Download {formatOffset(offsetMs)}
+          Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
         </button>
       </div>
     </section>
