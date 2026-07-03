@@ -13,13 +13,13 @@ export function isMacPlatform(): boolean {
 }
 
 export function formatShortcut(binding: ShortcutBinding): string {
-  const primary = binding.primary ? (isMacPlatform() ? "Cmd" : "Ctrl") : "";
+  const primary = binding.primary ? (isMacPlatform() ? "⌘" : "Ctrl") : "";
   return [
     primary,
-    binding.shift ? "Shift" : "",
-    binding.alt ? "Alt" : "",
+    binding.shift ? (isMacPlatform() ? "⇧" : "Shift") : "",
+    binding.alt ? (isMacPlatform() ? "⌥" : "Alt") : "",
     binding.key.toUpperCase(),
-  ].filter(Boolean).join("+");
+  ].filter(Boolean).join(isMacPlatform() ? "" : "+");
 }
 
 export function matchesShortcut(event: KeyboardEvent, binding: ShortcutBinding): boolean {

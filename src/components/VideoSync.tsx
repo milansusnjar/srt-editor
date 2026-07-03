@@ -12,6 +12,7 @@ import {
   transformTimestamp,
 } from "../utils/timing";
 import { canPlayNatively, probeVideoFile } from "../utils/videoProbe";
+import { computeSubInfo, CPS_THRESHOLDS, SHORT_DURATION_THRESHOLDS } from "../utils/subInfo";
 import {
   cancelActiveVideoPrep,
   prepareAudioPreviewForBrowser,
@@ -34,6 +35,14 @@ function formatOffset(ms: number): string {
   const seconds = Math.floor(abs / 1000);
   const remainder = abs % 1000;
   return `${sign}${seconds}.${String(remainder).padStart(3, "0")}s`;
+}
+
+function formatInfoCps(value: number): string {
+  return Math.round(value).toString();
+}
+
+function formatInfoDuration(value: number): string {
+  return `${value.toFixed(2)}s`;
 }
 
 function syncedDownloadName(name: string): string {
@@ -108,8 +117,55 @@ function parseEditableTimestamp(value: string): number | null {
   }
 }
 
+function parseDecimalInput(value: string): number | null {
+  const parsed = Number(value.trim().replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function reindexSubtitles(subtitles: Subtitle[]): Subtitle[] {
   return subtitles.map((sub, i) => ({ ...sub, index: i + 1 }));
+}
+
+function groupLinesForSplit(lines: string[]): string[][] {
+  const nonEmptyLines = lines.map((line) => line.trim()).filter(Boolean);
+  if (nonEmptyLines.length <= 1) return [];
+  if (nonEmptyLines.length === 2) return [[nonEmptyLines[0]], [nonEmptyLines[1]]];
+  if (nonEmptyLines.length === 3 || nonEmptyLines.length >= 5) {
+    return splitIntoBalancedLines(nonEmptyLines.join(" "))
+      .map((line) => splitIntoBalancedLines(line));
+  }
+  if (nonEmptyLines.length === 4) return [nonEmptyLines.slice(0, 2), nonEmptyLines.slice(2)];
+
+  const midpoint = Math.ceil(nonEmptyLines.length / 2);
+  return [nonEmptyLines.slice(0, midpoint), nonEmptyLines.slice(midpoint)];
+}
+
+function splitSubtitleByLineGroups(subtitle: Subtitle, groups: string[][], gapMs = 125): Subtitle[] {
+  const groupCount = groups.length;
+  if (groupCount <= 1) return [subtitle];
+
+  const totalDuration = Math.max(0, subtitle.endMs - subtitle.startMs);
+  const actualGap = totalDuration > groupCount
+    ? Math.min(gapMs, Math.floor((totalDuration - groupCount) / (groupCount - 1)))
+    : 0;
+  const displayDuration = Math.max(groupCount, totalDuration - actualGap * (groupCount - 1));
+  const charCounts = groups.map((group) => Math.max(1, stripSubtitleTags(group.join("")).length));
+  const totalChars = charCounts.reduce((sum, count) => sum + count, 0);
+
+  let cursor = subtitle.startMs;
+  return groups.map((group, index) => {
+    const isLast = index === groupCount - 1;
+    const proportionalDuration = Math.max(1, Math.round(displayDuration * (charCounts[index] / totalChars)));
+    const endMs = isLast ? subtitle.endMs : Math.min(subtitle.endMs, cursor + proportionalDuration);
+    const next: Subtitle = {
+      ...subtitle,
+      startMs: cursor,
+      endMs,
+      lines: group,
+    };
+    cursor = endMs + actualGap;
+    return next;
+  });
 }
 
 const FPS_23976 = 24000 / 1001;
@@ -125,8 +181,10 @@ const FPS_OPTIONS = [
 const FFMPEG_TERMINATE_SETTLE_MS = 600;
 const MAX_DEBUG_LOG_LINES = 160;
 const AUDIO_SYNC_DRIFT_TOLERANCE_SECONDS = 0.12;
+const TIMESTAMP_STEP_MS = 100;
 const SHORTCUTS = {
   mergeSelected: { id: "mergeSelected", key: "k", primary: true },
+  splitSelected: { id: "splitSelected", key: "k", primary: true, shift: true },
   smartBalance: { id: "smartBalance", key: "e", primary: true },
 } satisfies Record<string, ShortcutBinding>;
 
@@ -186,9 +244,12 @@ export function VideoSync() {
   const [subtitleDragover, setSubtitleDragover] = useState(false);
   const [selectedSubtitleIndexes, setSelectedSubtitleIndexes] = useState<Set<number>>(new Set());
   const [lastSelectedSubtitleIndex, setLastSelectedSubtitleIndex] = useState<number | null>(null);
-  const [mergeUndoSubtitles, setMergeUndoSubtitles] = useState<Subtitle[] | null>(null);
+  const [undoSubtitles, setUndoSubtitles] = useState<Subtitle[] | null>(null);
+  const [undoLabel, setUndoLabel] = useState("Undo");
   const [activeCpsThreshold, setActiveCpsThreshold] = useState<number | null>(null);
   const [activeCpsCursor, setActiveCpsCursor] = useState(-1);
+  const [activeDurationThreshold, setActiveDurationThreshold] = useState<number | null>(null);
+  const [activeDurationCursor, setActiveDurationCursor] = useState(-1);
 
   const timingTransform = { subtitleFps, videoFps, offsetMs, customScale };
   const timingScale = getTransformScale(timingTransform);
@@ -203,11 +264,7 @@ export function VideoSync() {
   },
   ) ?? null;
   const activeSubtitleIndex = activeSubtitle ? editableSubtitles.indexOf(activeSubtitle) : -1;
-  const highCpsCounts = useMemo(() => ({
-    24: editableSubtitles.filter((sub) => subtitleCps(sub) > 24).length,
-    25: editableSubtitles.filter((sub) => subtitleCps(sub) > 25).length,
-    30: editableSubtitles.filter((sub) => subtitleCps(sub) > 30).length,
-  }), [editableSubtitles]);
+  const subtitleInfo = useMemo(() => computeSubInfo(editableSubtitles), [editableSubtitles]);
   const activeCpsMatches = useMemo(
     () => activeCpsThreshold === null
       ? []
@@ -217,6 +274,15 @@ export function VideoSync() {
         .map((item) => item.index),
     [activeCpsThreshold, editableSubtitles],
   );
+  const activeDurationMatches = useMemo(
+    () => activeDurationThreshold === null
+      ? []
+      : editableSubtitles
+        .map((sub, index) => ({ index, durationMs: sub.endMs - sub.startMs }))
+        .filter((item) => item.durationMs < activeDurationThreshold)
+        .map((item) => item.index),
+    [activeDurationThreshold, editableSubtitles],
+  );
   const selectedIndexes = useMemo(
     () => [...selectedSubtitleIndexes].filter((index) => index >= 0 && index < editableSubtitles.length).sort((a, b) => a - b),
     [selectedSubtitleIndexes, editableSubtitles.length],
@@ -224,6 +290,8 @@ export function VideoSync() {
   const selectedRowsAreContiguous = selectedIndexes.length > 1 &&
     selectedIndexes.every((index, i) => i === 0 || index === selectedIndexes[i - 1] + 1);
   const canMergeSelectedRows = selectedRowsAreContiguous;
+  const selectedEditorIndex = selectedIndexes[0] ?? activeSubtitleIndex;
+  const selectedEditorSubtitle = selectedEditorIndex >= 0 ? editableSubtitles[selectedEditorIndex] ?? null : null;
   const canDownload = Boolean(subtitleFile && (hasSubtitleEdits || offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001));
   const mediaReady = videoLoadPhase === "ready" && (
     playbackMode === "dual"
@@ -346,6 +414,25 @@ export function VideoSync() {
   }, []);
 
   useEffect(() => {
+    const hasUnsavedSyncSession = Boolean(
+      subtitleFile ||
+      videoName ||
+      offsetMs !== 0 ||
+      customScale !== null ||
+      undoSubtitles,
+    );
+    if (!hasUnsavedSyncSession) return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [subtitleFile, videoName, offsetMs, customScale, undoSubtitles]);
+
+  useEffect(() => {
     setCustomScale(null);
   }, [syncMode]);
 
@@ -365,6 +452,13 @@ export function VideoSync() {
       setActiveCpsCursor(-1);
     }
   }, [activeCpsMatches.length, activeCpsThreshold]);
+
+  useEffect(() => {
+    if (activeDurationThreshold !== null && activeDurationMatches.length === 0) {
+      setActiveDurationThreshold(null);
+      setActiveDurationCursor(-1);
+    }
+  }, [activeDurationMatches.length, activeDurationThreshold]);
 
   const applyPreparedPlayback = (playback: PreparedPlayback, file: File, prepared: boolean) => {
     revokeMediaUrls();
@@ -408,7 +502,7 @@ export function VideoSync() {
     setAudioPrepStage("preview");
     setVideoLoadPhase("ready");
     setVideoPrepProgress(1);
-    setVideoPrepMessage("Preview audio ready. Full audio is still preparing…");
+    setVideoPrepMessage("Preview audio ready. Full audio prep is paused to avoid browser memory pressure.");
     setCurrentMs(0);
     setDurationMs(0);
     setVideoError("");
@@ -529,30 +623,7 @@ export function VideoSync() {
 
           if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
           applyPreviewPlayback(preview, file);
-          addDebugLog("preview audio ready; starting full audio prep");
-          setAudioPrepStage("full-preparing");
-
-          const prepared = await prepareVideoForBrowser(
-            file,
-            (progress) => {
-              if (loadId !== videoLoadIdRef.current) return;
-              setVideoPrepProgress(progress.progress);
-              setVideoPrepMessage(progress.message);
-            },
-            abortController.signal,
-            addPrepDebug,
-          );
-
-          if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
-          await putCachedPreparedVideo(file, prepared);
-          cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
-          cacheIndexRef.current.set(preparedVideoCacheKey(file), {
-            blobSize: prepared.blob.size,
-            mode: prepared.mode,
-            createdAt: Date.now(),
-          });
-          addDebugLog("full audio cache write done");
-          applyFullAudioPlayback(prepared);
+          addDebugLog("preview audio ready; full audio prep paused to avoid browser memory pressure");
           return;
         }
 
@@ -618,7 +689,7 @@ export function VideoSync() {
         setCustomScale(null);
         setSelectedSubtitleIndexes(new Set());
         setLastSelectedSubtitleIndex(null);
-        setMergeUndoSubtitles(null);
+        setUndoSubtitles(null);
         setSyncPointA({ line: 1, videoMs: null });
         setSyncPointB({ line: Math.max(1, subtitles.length), videoMs: null });
         setSubtitleError("");
@@ -748,8 +819,95 @@ export function VideoSync() {
     const subtitles = subtitleFile.subtitles.map((sub, i) =>
       i === index ? { ...sub, ...patch } : sub,
     );
-    setMergeUndoSubtitles(null);
+    setUndoSubtitles(null);
     setSubtitleFile({ ...subtitleFile, subtitles });
+  };
+
+  const updateSubtitleStartWithValidation = (index: number, startMs: number): boolean => {
+    if (!subtitleFile) return false;
+    const subtitle = editableSubtitles[index];
+    if (!subtitle) return false;
+    if (startMs < 0) {
+      setSubtitleError("Show cannot be before 00:00:00,000.");
+      return false;
+    }
+    if (startMs >= subtitle.endMs) {
+      setSubtitleError("Show must stay before Hide.");
+      return false;
+    }
+
+    const subtitles = subtitleFile.subtitles.map((sub, i) =>
+      i === index ? { ...sub, startMs } : sub,
+    );
+    setUndoSubtitles(null);
+    setSubtitleFile({ ...subtitleFile, subtitles });
+    setSubtitleError("");
+    return true;
+  };
+
+  const updateSubtitleEndWithValidation = (index: number, endMs: number, reason: string): boolean => {
+    if (!subtitleFile) return false;
+    const subtitle = editableSubtitles[index];
+    if (!subtitle) return false;
+    if (endMs <= subtitle.startMs) {
+      setSubtitleError(`${reason} must keep Hide after Show.`);
+      return false;
+    }
+
+    const nextSubtitle = editableSubtitles[index + 1] ?? null;
+    const nextStartMs = endMs + 1;
+    if (nextSubtitle && endMs >= nextSubtitle.endMs) {
+      setSubtitleError(`${reason} would move the next subtitle Show after its Hide (${formatTimestamp(nextSubtitle.endMs)}).`);
+      return false;
+    }
+
+    const subtitles = subtitleFile.subtitles.map((sub, i) => {
+      if (i === index) return { ...sub, endMs };
+      if (i === index + 1 && nextSubtitle && nextStartMs > nextSubtitle.startMs) {
+        return { ...sub, startMs: nextStartMs };
+      }
+      return sub;
+    });
+    setUndoSubtitles(null);
+    setSubtitleFile({ ...subtitleFile, subtitles });
+    setSubtitleError("");
+    return true;
+  };
+
+  const stepSubtitleStart = (index: number, deltaMs: number) => {
+    const subtitle = editableSubtitles[index];
+    if (!subtitle) return;
+    updateSubtitleStartWithValidation(index, subtitle.startMs + deltaMs);
+  };
+
+  const stepSubtitleEnd = (index: number, deltaMs: number) => {
+    const subtitle = editableSubtitles[index];
+    if (!subtitle) return;
+    updateSubtitleEndWithValidation(index, subtitle.endMs + deltaMs, "Hide");
+  };
+
+  const updateSubtitleDuration = (index: number, durationSeconds: number | null) => {
+    const subtitle = editableSubtitles[index];
+    if (!subtitle || durationSeconds === null || durationSeconds <= 0) {
+      setSubtitleError("Duration must be a positive number.");
+      return;
+    }
+    updateSubtitleEndWithValidation(index, subtitle.startMs + Math.round(durationSeconds * 1000), "Duration");
+  };
+
+  const updateSubtitleCps = (index: number, cps: number | null) => {
+    const subtitle = editableSubtitles[index];
+    if (!subtitle || cps === null || cps <= 0) {
+      setSubtitleError("CPS must be a positive number.");
+      return;
+    }
+
+    const chars = subtitleChars(subtitle);
+    if (chars === 0) {
+      setSubtitleError("CPS cannot be changed for empty subtitle text.");
+      return;
+    }
+    updateSubtitleEndWithValidation(index, subtitle.startMs + Math.round((chars / cps) * 1000), "CPS");
   };
 
   const seekToSubtitle = (index: number) => {
@@ -783,6 +941,24 @@ export function VideoSync() {
     const nextCursor = sameThreshold ? (activeCpsCursor + 1) % matches.length : 0;
     setActiveCpsThreshold(threshold);
     setActiveCpsCursor(nextCursor);
+    setActiveDurationThreshold(null);
+    setActiveDurationCursor(-1);
+    focusSubtitleRow(matches[nextCursor]);
+  };
+
+  const cycleDurationThreshold = (threshold: number) => {
+    const matches = editableSubtitles
+      .map((sub, index) => ({ index, durationMs: sub.endMs - sub.startMs }))
+      .filter((item) => item.durationMs < threshold)
+      .map((item) => item.index);
+    if (matches.length === 0) return;
+
+    const sameThreshold = activeDurationThreshold === threshold;
+    const nextCursor = sameThreshold ? (activeDurationCursor + 1) % matches.length : 0;
+    setActiveDurationThreshold(threshold);
+    setActiveDurationCursor(nextCursor);
+    setActiveCpsThreshold(null);
+    setActiveCpsCursor(-1);
     focusSubtitleRow(matches[nextCursor]);
   };
 
@@ -832,7 +1008,8 @@ export function VideoSync() {
       ...subtitleFile.subtitles.slice(lastIndex + 1),
     ];
     const nextSubtitles = reindexSubtitles(subtitles);
-    setMergeUndoSubtitles(cloneSubtitles(subtitleFile.subtitles));
+    setUndoSubtitles(cloneSubtitles(subtitleFile.subtitles));
+    setUndoLabel("Undo merge");
     setSubtitleFile({ ...subtitleFile, subtitles: nextSubtitles });
     setSyncPointA((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
     setSyncPointB((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
@@ -841,10 +1018,11 @@ export function VideoSync() {
     setSubtitleError("");
   };
 
-  const undoMerge = () => {
-    if (!subtitleFile || !mergeUndoSubtitles) return;
-    setSubtitleFile({ ...subtitleFile, subtitles: cloneSubtitles(mergeUndoSubtitles) });
-    setMergeUndoSubtitles(null);
+  const undoLastSubtitleEdit = () => {
+    if (!subtitleFile || !undoSubtitles) return;
+    setSubtitleFile({ ...subtitleFile, subtitles: cloneSubtitles(undoSubtitles) });
+    setUndoSubtitles(null);
+    setUndoLabel("Undo");
     setSelectedSubtitleIndexes(new Set());
     setLastSelectedSubtitleIndex(null);
     setSubtitleError("");
@@ -867,11 +1045,49 @@ export function VideoSync() {
     setSubtitleError("");
   };
 
+  const splitSelectedSubtitle = () => {
+    if (!subtitleFile) return;
+    const index = selectedIndexes[0] ?? activeSubtitleIndex;
+    if (index < 0) {
+      setSubtitleError("Select a subtitle row to split.");
+      return;
+    }
+
+    const subtitle = subtitleFile.subtitles[index];
+    const groups = groupLinesForSplit(subtitle.lines);
+    if (groups.length <= 1) return;
+
+    const splitRows = splitSubtitleByLineGroups(subtitle, groups);
+    const nextSubtitles = reindexSubtitles([
+      ...subtitleFile.subtitles.slice(0, index),
+      ...splitRows,
+      ...subtitleFile.subtitles.slice(index + 1),
+    ]);
+    setUndoSubtitles(cloneSubtitles(subtitleFile.subtitles));
+    setUndoLabel("Undo split");
+    setSubtitleFile({ ...subtitleFile, subtitles: nextSubtitles });
+    setSyncPointA((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
+    setSyncPointB((prev) => ({ ...prev, line: Math.min(nextSubtitles.length, prev.line) }));
+    setSelectedSubtitleIndexes(new Set(splitRows.map((_, i) => index + i)));
+    setLastSelectedSubtitleIndex(index);
+    setSubtitleError("");
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-subtitle-row="${index}"]`)?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
+    });
+  };
+
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
         event.preventDefault();
         mergeSelectedSubtitles();
+      }
+      if (matchesShortcut(event, SHORTCUTS.splitSelected)) {
+        event.preventDefault();
+        splitSelectedSubtitle();
       }
       if (matchesShortcut(event, SHORTCUTS.smartBalance)) {
         event.preventDefault();
@@ -938,63 +1154,225 @@ export function VideoSync() {
     URL.revokeObjectURL(url);
   };
 
+  const hasSelectedSubtitle = Boolean(selectedEditorSubtitle);
+  const selectedStartValue = selectedEditorSubtitle ? formatTimestamp(selectedEditorSubtitle.startMs) : formatTimestamp(0);
+  const selectedEndValue = selectedEditorSubtitle ? formatTimestamp(selectedEditorSubtitle.endMs) : formatTimestamp(0);
+  const selectedDurationValue = selectedEditorSubtitle
+    ? ((selectedEditorSubtitle.endMs - selectedEditorSubtitle.startMs) / 1000).toFixed(2)
+    : "0.00";
+  const selectedCpsValue = selectedEditorSubtitle ? subtitleCps(selectedEditorSubtitle).toFixed(1) : "0.0";
+  const selectedTextValue = selectedEditorSubtitle ? selectedEditorSubtitle.lines.join("\n") : "";
+  const selectedCharacterCount = selectedEditorSubtitle ? subtitleChars(selectedEditorSubtitle) : 0;
+  const subtitleGrid = subtitleFile ? (
+    <section class="sync-subtitle-grid" aria-label="Subtitle lines">
+      <div class="sync-grid-header">
+        <div>
+          <strong>Subtitle lines</strong>
+          <span>
+            {editableSubtitles.length} lines
+            {selectedIndexes.length > 0 ? ` / ${selectedIndexes.length} selected` : ""}
+          </span>
+        </div>
+        <div class="sync-grid-shortcuts">
+          <span>Merge <kbd>{formatShortcut(SHORTCUTS.mergeSelected)}</kbd></span>
+          <span>Split <kbd>{formatShortcut(SHORTCUTS.splitSelected)}</kbd></span>
+          <span>Balance <kbd>{formatShortcut(SHORTCUTS.smartBalance)}</kbd></span>
+          <button
+            type="button"
+            disabled={!undoSubtitles}
+            onClick={undoLastSubtitleEdit}
+          >
+            {undoLabel}
+          </button>
+        </div>
+      </div>
+      <div class="sync-grid-table-wrap">
+        <table class="sync-grid-table">
+          <colgroup>
+            <col class="sync-col-num" />
+            <col class="sync-col-time" />
+            <col class="sync-col-time" />
+            <col class="sync-col-duration" />
+            <col class="sync-col-cps" />
+            <col class="sync-col-text" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Start</th>
+              <th>End</th>
+              <th>Dur</th>
+              <th>CPS</th>
+              <th>Text</th>
+            </tr>
+          </thead>
+          <tbody>
+            {editableSubtitles.map((subtitle, index) => {
+              const transformedStart = transformTimestamp(subtitle.startMs, timingTransform);
+              const transformedEnd = transformTimestamp(subtitle.endMs, timingTransform);
+              const durationMs = Math.max(0, subtitle.endMs - subtitle.startMs);
+              const cps = subtitleCps(subtitle);
+              const active = index === activeSubtitleIndex;
+              const selected = selectedSubtitleIndexes.has(index);
+              const textPreview = subtitle.lines.join(" / ").replace(/\s+/g, " ").trim();
+              return (
+                <tr
+                  key={`${index}-${subtitle.startMs}-${subtitle.endMs}`}
+                  data-subtitle-row={index}
+                  class={`${active ? "is-active" : ""} ${selected ? "is-selected" : ""} ${activeCpsThreshold !== null && cps > activeCpsThreshold ? "is-cps-marked" : ""} ${activeDurationThreshold !== null && durationMs < activeDurationThreshold ? "is-duration-marked" : ""} ${cps > 30 ? "is-hot" : cps > 24 ? "is-warn" : ""}`}
+                  onClick={(e) => selectSubtitleRow(index, e)}
+                >
+                  <td class="sync-grid-index">
+                    {activeCpsThreshold !== null && cps > activeCpsThreshold && (
+                      <span class="sync-cps-marker" title={`Above ${activeCpsThreshold} CPS`}>!</span>
+                    )}
+                    {subtitle.index}
+                  </td>
+                  <td title={`Preview: ${formatTimestamp(Math.max(0, transformedStart))}`}>{formatTimestamp(subtitle.startMs)}</td>
+                  <td title={`Preview: ${formatTimestamp(Math.max(0, transformedEnd))}`}>{formatTimestamp(subtitle.endMs)}</td>
+                  <td>{(durationMs / 1000).toFixed(2)}s</td>
+                  <td><span class="sync-grid-cps">{cps.toFixed(1)}</span></td>
+                  <td class="sync-grid-text-preview" title={textPreview}>{textPreview}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div class="sync-selected-editor">
+        <div class="sync-selected-main">
+          <div class="sync-selected-timing">
+            <label class="sync-selected-field sync-selected-field-time">
+              <span>Show</span>
+              <div class="sync-time-stepper">
+                <input
+                  key={`selected-start-${selectedEditorSubtitle?.index ?? "none"}-${selectedEditorSubtitle?.startMs ?? 0}`}
+                  class="sync-grid-time"
+                  defaultValue={selectedStartValue}
+                  disabled={!hasSelectedSubtitle}
+                  onBlur={(e) => {
+                    if (!hasSelectedSubtitle) return;
+                    const startMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
+                    if (startMs !== null) updateSubtitleStartWithValidation(selectedEditorIndex, startMs);
+                  }}
+                />
+                <span class="sync-time-stepper-buttons" aria-hidden={!hasSelectedSubtitle}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!hasSelectedSubtitle}
+                    aria-label="Increase Show by 100 milliseconds"
+                    onClick={() => stepSubtitleStart(selectedEditorIndex, TIMESTAMP_STEP_MS)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!hasSelectedSubtitle}
+                    aria-label="Decrease Show by 100 milliseconds"
+                    onClick={() => stepSubtitleStart(selectedEditorIndex, -TIMESTAMP_STEP_MS)}
+                  >
+                    ▼
+                  </button>
+                </span>
+              </div>
+            </label>
+            <label class="sync-selected-field sync-selected-field-number">
+              <span>Dur.</span>
+              <input
+                key={`selected-duration-${selectedEditorSubtitle?.index ?? "none"}-${selectedEditorSubtitle?.startMs ?? 0}-${selectedEditorSubtitle?.endMs ?? 0}`}
+                type="number"
+                min="0"
+                step="0.1"
+                defaultValue={selectedDurationValue}
+                disabled={!hasSelectedSubtitle}
+                onBlur={(e) => {
+                  if (!hasSelectedSubtitle) return;
+                  updateSubtitleDuration(selectedEditorIndex, parseDecimalInput((e.currentTarget as HTMLInputElement).value));
+                }}
+              />
+            </label>
+            <label class="sync-selected-field sync-selected-field-time">
+              <span>Hide</span>
+              <div class="sync-time-stepper">
+                <input
+                  key={`selected-end-${selectedEditorSubtitle?.index ?? "none"}-${selectedEditorSubtitle?.endMs ?? 0}`}
+                  class="sync-grid-time"
+                  defaultValue={selectedEndValue}
+                  disabled={!hasSelectedSubtitle}
+                  onBlur={(e) => {
+                    if (!hasSelectedSubtitle) return;
+                    const endMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
+                    if (endMs !== null) updateSubtitleEndWithValidation(selectedEditorIndex, endMs, "Hide");
+                  }}
+                />
+                <span class="sync-time-stepper-buttons" aria-hidden={!hasSelectedSubtitle}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!hasSelectedSubtitle}
+                    aria-label="Increase Hide by 100 milliseconds"
+                    onClick={() => stepSubtitleEnd(selectedEditorIndex, TIMESTAMP_STEP_MS)}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={!hasSelectedSubtitle}
+                    aria-label="Decrease Hide by 100 milliseconds"
+                    onClick={() => stepSubtitleEnd(selectedEditorIndex, -TIMESTAMP_STEP_MS)}
+                  >
+                    ▼
+                  </button>
+                </span>
+              </div>
+            </label>
+            <label class="sync-selected-field sync-selected-field-number">
+              <span>CPS</span>
+              <input
+                key={`selected-cps-${selectedEditorSubtitle?.index ?? "none"}-${selectedCpsValue}`}
+                type="number"
+                min="0"
+                step="0.1"
+                defaultValue={selectedCpsValue}
+                disabled={!hasSelectedSubtitle}
+                onBlur={(e) => {
+                  if (!hasSelectedSubtitle) return;
+                  updateSubtitleCps(selectedEditorIndex, parseDecimalInput((e.currentTarget as HTMLInputElement).value));
+                }}
+              />
+            </label>
+          </div>
+          <label class="sync-selected-text-box">
+            <span>Text: {selectedCharacterCount} characters</span>
+            <textarea
+              class="sync-selected-text"
+              value={selectedTextValue}
+              disabled={!hasSelectedSubtitle}
+              onInput={(e) => {
+                if (!hasSelectedSubtitle) return;
+                const lines = (e.currentTarget as HTMLTextAreaElement).value
+                  .replace(/\r\n/g, "\n")
+                  .replace(/\r/g, "\n")
+                  .split("\n");
+                updateSubtitleAt(selectedEditorIndex, { lines });
+              }}
+            />
+          </label>
+        </div>
+      </div>
+    </section>
+  ) : (
+    <section class="sync-subtitle-grid sync-subtitle-grid-empty" aria-label="Subtitle lines">
+      <strong>Subtitle lines</strong>
+      <span>Load an .srt file to show the editable subtitle grid here.</span>
+    </section>
+  );
+
   return (
     <section class="sync-workspace">
-      <div
-        class={`sync-subtitle-bar${subtitleDragover ? " dragover" : ""}`}
-        onClick={() => subtitleInputRef.current?.click()}
-        onDragOver={(e) => { e.preventDefault(); setSubtitleDragover(true); }}
-        onDragLeave={() => setSubtitleDragover(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setSubtitleDragover(false);
-          const file = e.dataTransfer?.files[0];
-          if (file) loadSubtitleFile(file);
-        }}
-      >
-        {subtitleFile ? (
-          <div class="file-item sync-subtitle-file">
-            <button
-              class="file-action-btn"
-              title="Remove subtitle"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSubtitleFile(null);
-                setSelectedSubtitleIndexes(new Set());
-                setLastSelectedSubtitleIndex(null);
-                setMergeUndoSubtitles(null);
-                setOffsetMs(0);
-                setCustomScale(null);
-                setSyncPointA({ line: 1, videoMs: null });
-                setSyncPointB({ line: 1, videoMs: null });
-              }}
-            >
-              <CloseIcon />
-            </button>
-            <span class="file-name" title={subtitleFile.name}>{subtitleFile.name}</span>
-            <span class={`encoding-tag ${encodingClass(subtitleFile.encoding)}`}>
-              {encodingLabel(subtitleFile.encoding)}
-            </span>
-          </div>
-        ) : (
-          <div class="sync-subtitle-empty">
-            <p>Drop .srt file here</p>
-            <p class="hint">or click to select</p>
-          </div>
-        )}
-        <input
-          ref={subtitleInputRef}
-          type="file"
-          accept=".srt"
-          style={{ display: "none" }}
-          onChange={() => {
-            const file = subtitleInputRef.current?.files?.[0];
-            if (file) loadSubtitleFile(file);
-            if (subtitleInputRef.current) subtitleInputRef.current.value = "";
-          }}
-        />
-      </div>
-
       <div class="sync-top-row">
         <div class="sync-media-column">
           <div
@@ -1172,13 +1550,12 @@ export function VideoSync() {
               {isPlaying ? "Pause" : "Play"}
             </button>
             <div class="sync-transport-time">
-              <span>{playbackMode === "audio" ? "Audio Time" : "Video Time"}</span>
               <strong>{formatTimestamp(currentMs)}</strong>
             </div>
             <label class="sync-transport-scrub">
-              <span>{durationMs > 0 ? formatTimestamp(durationMs) : "--:--:--,---"}</span>
               <input
                 type="range"
+                aria-label={durationMs > 0 ? `Seek through ${formatTimestamp(durationMs)}` : "Seek"}
                 min={0}
                 max={Math.max(durationMs, 1)}
                 step={100}
@@ -1187,18 +1564,220 @@ export function VideoSync() {
                 onInput={(e) => seekToMs(parseInt((e.target as HTMLInputElement).value || "0"))}
               />
             </label>
-            <div class="sync-transport-stack">
+            <div class="sync-transport-adjusters">
               <button type="button" disabled={!mediaReady} onClick={() => seekBy(-100)}>-100ms</button>
               <button type="button" disabled={!mediaReady} onClick={() => seekBy(100)}>+100ms</button>
-            </div>
-            <div class="sync-transport-stack">
               <button type="button" disabled={!mediaReady} onClick={() => seekBy(-1000)}>-1s</button>
               <button type="button" disabled={!mediaReady} onClick={() => seekBy(1000)}>+1s</button>
             </div>
           </div>
+
+          {subtitleGrid}
         </div>
 
         <aside class="sync-side-panels">
+          <div
+            class={`sync-subtitle-bar${subtitleDragover ? " dragover" : ""}`}
+            onClick={() => subtitleInputRef.current?.click()}
+            onDragOver={(e) => { e.preventDefault(); setSubtitleDragover(true); }}
+            onDragLeave={() => setSubtitleDragover(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setSubtitleDragover(false);
+              const file = e.dataTransfer?.files[0];
+              if (file) loadSubtitleFile(file);
+            }}
+          >
+            {subtitleFile ? (
+              <div class="file-item sync-subtitle-file">
+                <button
+                  class="file-action-btn"
+                  title="Remove subtitle"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSubtitleFile(null);
+                    setSelectedSubtitleIndexes(new Set());
+                    setLastSelectedSubtitleIndex(null);
+                    setUndoSubtitles(null);
+                    setOffsetMs(0);
+                    setCustomScale(null);
+                    setSyncPointA({ line: 1, videoMs: null });
+                    setSyncPointB({ line: 1, videoMs: null });
+                  }}
+                >
+                  <CloseIcon />
+                </button>
+                <span class="file-name" title={subtitleFile.name}>{subtitleFile.name}</span>
+                <span class={`encoding-tag ${encodingClass(subtitleFile.encoding)}`}>
+                  {encodingLabel(subtitleFile.encoding)}
+                </span>
+              </div>
+            ) : (
+              <div class="sync-subtitle-empty">
+                <p>Drop .srt file here</p>
+                <p class="hint">or click to select</p>
+              </div>
+            )}
+            <input
+              ref={subtitleInputRef}
+              type="file"
+              accept=".srt"
+              style={{ display: "none" }}
+              onChange={() => {
+                const file = subtitleInputRef.current?.files?.[0];
+                if (file) loadSubtitleFile(file);
+                if (subtitleInputRef.current) subtitleInputRef.current.value = "";
+              }}
+            />
+          </div>
+
+          <div class="sync-actions">
+            <button
+              class="btn-secondary"
+              type="button"
+              disabled={!canDownload}
+              onClick={downloadSyncedSubtitle}
+            >
+              Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
+            </button>
+          </div>
+
+          <details class="sync-panel sync-two-point" open>
+            <summary class="sync-panel-tab-summary">
+              <span>Offset / Two point sync</span>
+              <div class="sync-mode-switch" role="tablist" aria-label="Sync mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={syncMode === "offset"}
+                  class={syncMode === "offset" ? "active" : ""}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSyncMode("offset");
+                  }}
+                >
+                  Offset
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={syncMode === "two-point"}
+                  class={syncMode === "two-point" ? "active" : ""}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSyncMode("two-point");
+                  }}
+                >
+                  Two point
+                </button>
+              </div>
+            </summary>
+            <div class="sync-panel-body">
+              <div class="sync-point-row">
+                <label class="sync-stat sync-line-input">
+                  <span>Point A subtitle</span>
+                  <select
+                    value={syncPointA.line}
+                    onChange={(e) => updateSyncPointLine("a", parseInt((e.target as HTMLSelectElement).value || "1"))}
+                  >
+                    {editableSubtitles.map((subtitle, index) => (
+                      <option key={index + 1} value={index + 1}>
+                        {subtitleOptionLabel(subtitle, index + 1)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div class="sync-stat">
+                  <span>Subtitle Time</span>
+                  <strong>{pointASubtitle ? formatTimestamp(pointASubtitle.startMs) : "--:--:--,---"}</strong>
+                </div>
+                <div class="sync-stat">
+                  <span>Video Time</span>
+                  <strong>{syncPointA.videoMs !== null ? formatTimestamp(syncPointA.videoMs) : "--:--:--,---"}</strong>
+                </div>
+                <div class="sync-point-buttons">
+                  <button
+                    class="btn-secondary"
+                    type="button"
+                    disabled={!mediaReady || !pointASubtitle}
+                    onClick={() => seekToSyncPointLine(pointASubtitle)}
+                  >
+                    Seek
+                  </button>
+                  <button
+                    class="btn-secondary"
+                    type="button"
+                    disabled={!mediaReady || !pointASubtitle}
+                    onClick={() => captureSyncPoint("a")}
+                  >
+                    Use
+                  </button>
+                </div>
+              </div>
+
+              {syncMode === "two-point" && (
+                <div class="sync-point-row">
+                  <label class="sync-stat sync-line-input">
+                    <span>Point B subtitle</span>
+                    <select
+                      value={syncPointB.line}
+                      onChange={(e) => updateSyncPointLine("b", parseInt((e.target as HTMLSelectElement).value || "1"))}
+                    >
+                      {editableSubtitles.map((subtitle, index) => (
+                        <option key={index + 1} value={index + 1}>
+                          {subtitleOptionLabel(subtitle, index + 1)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div class="sync-stat">
+                    <span>Subtitle Time</span>
+                    <strong>{pointBSubtitle ? formatTimestamp(pointBSubtitle.startMs) : "--:--:--,---"}</strong>
+                  </div>
+                  <div class="sync-stat">
+                    <span>Video Time</span>
+                    <strong>{syncPointB.videoMs !== null ? formatTimestamp(syncPointB.videoMs) : "--:--:--,---"}</strong>
+                  </div>
+                  <div class="sync-point-buttons">
+                    <button
+                      class="btn-secondary"
+                      type="button"
+                      disabled={!mediaReady || !pointBSubtitle}
+                      onClick={() => seekToSyncPointLine(pointBSubtitle)}
+                    >
+                      Seek
+                    </button>
+                    <button
+                      class="btn-secondary"
+                      type="button"
+                      disabled={!mediaReady || !pointBSubtitle}
+                      onClick={() => captureSyncPoint("b")}
+                    >
+                      Use
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div class="sync-two-point-actions">
+                <button
+                  class="btn-secondary"
+                  type="button"
+                  disabled={
+                    !pointASubtitle ||
+                    syncPointA.videoMs === null ||
+                    (syncMode === "two-point" && (!pointBSubtitle || syncPointB.videoMs === null))
+                  }
+                  onClick={applySync}
+                >
+                  {syncMode === "two-point" ? "Apply Two Point" : "Apply Offset"}
+                </button>
+              </div>
+            </div>
+          </details>
+
           <details class="sync-panel sync-controls" open>
             <summary>FPS</summary>
             <div class="sync-panel-body sync-fps-box">
@@ -1239,6 +1818,101 @@ export function VideoSync() {
             </div>
           </details>
 
+          <details class="sync-panel sync-info-panel" open>
+            <summary>Info</summary>
+            <div class="sync-panel-body">
+              <div class="sync-info-list">
+                <div class="sync-info-row">
+                  <span>Max CPS</span>
+                  <button
+                    type="button"
+                    disabled={subtitleInfo.maxCps.line <= 0}
+                    onClick={() => focusSubtitleRow(subtitleInfo.maxCps.line - 1)}
+                  >
+                    {formatInfoCps(subtitleInfo.maxCps.value)} <em>line {subtitleInfo.maxCps.line}</em>
+                  </button>
+                </div>
+                <div class="sync-info-row">
+                  <span>Max line length</span>
+                  <button
+                    type="button"
+                    disabled={subtitleInfo.maxLineLength.line <= 0}
+                    onClick={() => focusSubtitleRow(subtitleInfo.maxLineLength.line - 1)}
+                  >
+                    {subtitleInfo.maxLineLength.value} <em>line {subtitleInfo.maxLineLength.line}</em>
+                  </button>
+                </div>
+                <div class="sync-info-row">
+                  <span>Max duration</span>
+                  <button
+                    type="button"
+                    disabled={subtitleInfo.maxDuration.line <= 0}
+                    onClick={() => focusSubtitleRow(subtitleInfo.maxDuration.line - 1)}
+                  >
+                    {formatInfoDuration(subtitleInfo.maxDuration.value)} <em>line {subtitleInfo.maxDuration.line}</em>
+                  </button>
+                </div>
+                <div class="sync-info-row">
+                  <span>Min duration</span>
+                  <button
+                    type="button"
+                    disabled={subtitleInfo.minDuration.line <= 0}
+                    onClick={() => focusSubtitleRow(subtitleInfo.minDuration.line - 1)}
+                  >
+                    {formatInfoDuration(subtitleInfo.minDuration.value)} <em>line {subtitleInfo.minDuration.line}</em>
+                  </button>
+                </div>
+                <div class="sync-info-row">
+                  <span>&gt; 2 lines</span>
+                  {subtitleInfo.moreThanTwoLines.value > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => focusSubtitleRow(subtitleInfo.moreThanTwoLines.line - 1)}
+                    >
+                      {subtitleInfo.moreThanTwoLines.value} <em>first {subtitleInfo.moreThanTwoLines.line}</em>
+                    </button>
+                  ) : (
+                    <strong>None</strong>
+                  )}
+                </div>
+              </div>
+
+              <div class="sync-info-nav-group">
+                {CPS_THRESHOLDS.map((threshold) => {
+                  const count = subtitleInfo.cpsDistribution[threshold];
+                  if (count <= 0) return null;
+                  return (
+                    <button
+                      key={`info-cps-${threshold}`}
+                      type="button"
+                      class={activeCpsThreshold === threshold ? "active" : ""}
+                      onClick={() => cycleCpsThreshold(threshold)}
+                    >
+                      &gt;{threshold} CPS <b>{count}</b>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div class="sync-info-nav-group">
+                {SHORT_DURATION_THRESHOLDS.map((threshold) => {
+                  const count = subtitleInfo.shortDuration[threshold];
+                  if (count <= 0) return null;
+                  return (
+                    <button
+                      key={`info-duration-${threshold}`}
+                      type="button"
+                      class={activeDurationThreshold === threshold ? "active" : ""}
+                      onClick={() => cycleDurationThreshold(threshold)}
+                    >
+                      &lt; {threshold} ms <b>{count}</b>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </details>
+
           {debugLog.length > 0 && (
             <details class="sync-panel sync-debug-log">
               <summary>DEBUG LOG</summary>
@@ -1250,273 +1924,10 @@ export function VideoSync() {
         </aside>
       </div>
 
-      {subtitleFile ? (
-        <section class="sync-subtitle-grid" aria-label="Subtitle lines">
-          <div class="sync-grid-header">
-            <div>
-              <strong>Subtitle lines</strong>
-              <span>
-                {editableSubtitles.length} lines
-                {selectedIndexes.length > 0 ? ` / ${selectedIndexes.length} selected` : ""}
-              </span>
-            </div>
-            <div class="sync-grid-shortcuts">
-              <span>Merge {formatShortcut(SHORTCUTS.mergeSelected)}</span>
-              <span>Balance {formatShortcut(SHORTCUTS.smartBalance)}</span>
-              <button
-                type="button"
-                disabled={!mergeUndoSubtitles}
-                onClick={undoMerge}
-              >
-                Undo merge
-              </button>
-            </div>
-            <div class="sync-cps-summary" title="Counts above CPS thresholds">
-              {[24, 25, 30].map((threshold) => (
-                <button
-                  key={threshold}
-                  type="button"
-                  class={activeCpsThreshold === threshold ? "active" : ""}
-                  disabled={highCpsCounts[threshold as 24 | 25 | 30] === 0}
-                  onClick={() => cycleCpsThreshold(threshold)}
-                >
-                  &gt;{threshold} CPS <b>{highCpsCounts[threshold as 24 | 25 | 30]}</b>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div class="sync-grid-table-wrap">
-            <table class="sync-grid-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Start</th>
-                  <th>End</th>
-                  <th>Dur</th>
-                  <th>CPS</th>
-                  <th>Text</th>
-                </tr>
-              </thead>
-              <tbody>
-                {editableSubtitles.map((subtitle, index) => {
-                  const transformedStart = transformTimestamp(subtitle.startMs, timingTransform);
-                  const transformedEnd = transformTimestamp(subtitle.endMs, timingTransform);
-                  const durationMs = Math.max(0, subtitle.endMs - subtitle.startMs);
-                  const cps = subtitleCps(subtitle);
-                  const active = index === activeSubtitleIndex;
-                  const selected = selectedSubtitleIndexes.has(index);
-                  return (
-                    <tr
-                      key={subtitle.index}
-                      data-subtitle-row={index}
-                      class={`${active ? "is-active" : ""} ${selected ? "is-selected" : ""} ${activeCpsThreshold !== null && cps > activeCpsThreshold ? "is-cps-marked" : ""} ${cps > 30 ? "is-hot" : cps > 24 ? "is-warn" : ""}`}
-                      onClick={(e) => selectSubtitleRow(index, e)}
-                    >
-                      <td class="sync-grid-index">
-                        {activeCpsThreshold !== null && cps > activeCpsThreshold && (
-                          <span class="sync-cps-marker" title={`Above ${activeCpsThreshold} CPS`}>!</span>
-                        )}
-                        {subtitle.index}
-                      </td>
-                      <td>
-                        <input
-                          key={`start-${subtitle.index}-${subtitle.startMs}`}
-                          class="sync-grid-time"
-                          defaultValue={formatTimestamp(subtitle.startMs)}
-                          title={`Preview: ${formatTimestamp(Math.max(0, transformedStart))}`}
-                          onFocus={() => seekToSubtitle(index)}
-                          onBlur={(e) => {
-                            const startMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
-                            if (startMs !== null) updateSubtitleAt(index, { startMs });
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          key={`end-${subtitle.index}-${subtitle.endMs}`}
-                          class="sync-grid-time"
-                          defaultValue={formatTimestamp(subtitle.endMs)}
-                          title={`Preview: ${formatTimestamp(Math.max(0, transformedEnd))}`}
-                          onFocus={() => seekToSubtitle(index)}
-                          onBlur={(e) => {
-                            const endMs = parseEditableTimestamp((e.currentTarget as HTMLInputElement).value);
-                            if (endMs !== null) updateSubtitleAt(index, { endMs });
-                          }}
-                        />
-                      </td>
-                      <td>{(durationMs / 1000).toFixed(2)}s</td>
-                      <td><span class="sync-grid-cps">{cps.toFixed(1)}</span></td>
-                      <td>
-                        <textarea
-                          class="sync-grid-text"
-                          value={subtitle.lines.join("\n")}
-                          onFocus={() => seekToSubtitle(index)}
-                          onInput={(e) => {
-                            const lines = (e.currentTarget as HTMLTextAreaElement).value
-                              .replace(/\r\n/g, "\n")
-                              .replace(/\r/g, "\n")
-                              .split("\n");
-                            updateSubtitleAt(index, { lines });
-                          }}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : (
-        <section class="sync-subtitle-grid sync-subtitle-grid-empty" aria-label="Subtitle lines">
-          <strong>Subtitle lines</strong>
-          <span>Load an .srt file to show the editable subtitle grid here.</span>
-        </section>
-      )}
-
       {videoError && <p class="sync-error">{videoError}</p>}
 
       {subtitleError && <p class="sync-error">{subtitleError}</p>}
 
-      <details class="sync-panel sync-two-point">
-        <summary>OFFSET / TWO POINT SYNC</summary>
-        <div class="sync-panel-body">
-          <div class="sync-mode-switch" role="radiogroup" aria-label="Sync mode">
-            <label class="sync-mode-option">
-              <input
-                type="radio"
-                name="sync-mode"
-                value="offset"
-                checked={syncMode === "offset"}
-                onChange={() => setSyncMode("offset")}
-              />
-              <span>Offset</span>
-            </label>
-            <label class="sync-mode-option">
-              <input
-                type="radio"
-                name="sync-mode"
-                value="two-point"
-                checked={syncMode === "two-point"}
-                onChange={() => setSyncMode("two-point")}
-              />
-              <span>Two point sync</span>
-            </label>
-          </div>
-
-        <div class="sync-point-row">
-          <label class="sync-stat sync-line-input">
-            <span>Point A subtitle</span>
-            <select
-              value={syncPointA.line}
-              onChange={(e) => updateSyncPointLine("a", parseInt((e.target as HTMLSelectElement).value || "1"))}
-            >
-              {editableSubtitles.map((subtitle, index) => (
-                <option key={index + 1} value={index + 1}>
-                  {subtitleOptionLabel(subtitle, index + 1)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div class="sync-stat">
-            <span>Subtitle Time</span>
-            <strong>{pointASubtitle ? formatTimestamp(pointASubtitle.startMs) : "--:--:--,---"}</strong>
-          </div>
-          <div class="sync-stat">
-            <span>Video Time</span>
-            <strong>{syncPointA.videoMs !== null ? formatTimestamp(syncPointA.videoMs) : "--:--:--,---"}</strong>
-          </div>
-          <div class="sync-point-buttons">
-            <button
-              class="btn-secondary"
-              type="button"
-              disabled={!mediaReady || !pointASubtitle}
-              onClick={() => seekToSyncPointLine(pointASubtitle)}
-            >
-              Seek A
-            </button>
-            <button
-              class="btn-secondary"
-              type="button"
-              disabled={!mediaReady || !pointASubtitle}
-              onClick={() => captureSyncPoint("a")}
-            >
-              Capture A
-            </button>
-          </div>
-        </div>
-
-        {syncMode === "two-point" && (
-          <div class="sync-point-row">
-            <label class="sync-stat sync-line-input">
-              <span>Point B subtitle</span>
-              <select
-                value={syncPointB.line}
-                onChange={(e) => updateSyncPointLine("b", parseInt((e.target as HTMLSelectElement).value || "1"))}
-              >
-                {editableSubtitles.map((subtitle, index) => (
-                  <option key={index + 1} value={index + 1}>
-                    {subtitleOptionLabel(subtitle, index + 1)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div class="sync-stat">
-              <span>Subtitle Time</span>
-              <strong>{pointBSubtitle ? formatTimestamp(pointBSubtitle.startMs) : "--:--:--,---"}</strong>
-            </div>
-            <div class="sync-stat">
-              <span>Video Time</span>
-              <strong>{syncPointB.videoMs !== null ? formatTimestamp(syncPointB.videoMs) : "--:--:--,---"}</strong>
-            </div>
-            <div class="sync-point-buttons">
-              <button
-                class="btn-secondary"
-                type="button"
-                disabled={!mediaReady || !pointBSubtitle}
-                onClick={() => seekToSyncPointLine(pointBSubtitle)}
-              >
-                Seek B
-              </button>
-              <button
-                class="btn-secondary"
-                type="button"
-                disabled={!mediaReady || !pointBSubtitle}
-                onClick={() => captureSyncPoint("b")}
-              >
-                Capture B
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div class="sync-two-point-actions">
-          <button
-            class="btn-secondary"
-            type="button"
-            disabled={
-              !pointASubtitle ||
-              syncPointA.videoMs === null ||
-              (syncMode === "two-point" && (!pointBSubtitle || syncPointB.videoMs === null))
-            }
-            onClick={applySync}
-          >
-            {syncMode === "two-point" ? "Apply Two-Point Sync" : "Apply Offset"}
-          </button>
-        </div>
-        </div>
-      </details>
-
-      <div class="sync-actions">
-        <button
-          class="btn-secondary"
-          type="button"
-          disabled={!canDownload}
-          onClick={downloadSyncedSubtitle}
-        >
-          Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
-        </button>
-      </div>
     </section>
   );
 }

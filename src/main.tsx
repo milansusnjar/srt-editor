@@ -221,6 +221,23 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!hasChanges) return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [hasChanges]);
+
+  useEffect(() => {
+    document.body.classList.toggle("sync-page", mode === "sync");
+    return () => document.body.classList.remove("sync-page");
+  }, [mode]);
+
+  useEffect(() => {
     const handlePopState = () => {
       setMode(modeFromPath(window.location.pathname));
     };
