@@ -1,5 +1,7 @@
 export type PlaybackMode = "video" | "audio" | "dual";
 
+export type AudioPrepStage = "none" | "preview" | "full-preparing" | "full";
+
 export interface PreparedPlayback {
   blob: Blob;
   mode: PlaybackMode;
