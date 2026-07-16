@@ -1109,6 +1109,68 @@
       text-align: center;
     }
 
+    .sync-waveform {
+      width: 100%;
+      border: 1px solid #e5e5ea;
+      border-radius: 8px;
+      background: #f8fafc;
+      overflow: hidden;
+    }
+
+    .sync-waveform-canvas {
+      display: block;
+      cursor: crosshair;
+    }
+
+    .sync-waveform-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      border-top: 1px solid #e5e5ea;
+      background: #fff;
+    }
+
+    .sync-waveform-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #86868b;
+    }
+
+    .sync-waveform-zoom {
+      display: flex;
+      gap: 4px;
+    }
+
+    .sync-waveform-zoom button {
+      padding: 2px 10px;
+      font-size: 12px;
+      border: 1px solid #d2d2d7;
+      border-radius: 6px;
+      background: #fff;
+      color: #515154;
+      cursor: pointer;
+    }
+
+    .sync-waveform-zoom button.active {
+      background: #0071e3;
+      border-color: #0071e3;
+      color: #fff;
+    }
+
+    .sync-waveform-status {
+      margin: 0;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #86868b;
+    }
+
+    .sync-waveform-error {
+      color: #b45309;
+    }
+
     .sync-transport {
       display: flex;
       align-items: center;

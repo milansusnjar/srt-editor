@@ -251,7 +251,7 @@ async function runPrepStrategy(
 }
 
 async function deleteStaleOutputs(ffmpeg: FFmpeg): Promise<void> {
-  for (const staleOutput of ["output.mp4", "output.m4a", "preview.m4a"]) {
+  for (const staleOutput of ["output.mp4", "output.m4a", "preview.m4a", "analysis.pcm"]) {
     try {
       await ffmpeg.deleteFile(staleOutput);
     } catch {
@@ -505,6 +505,78 @@ export async function prepareAudioPreviewForBrowser(
     ffmpeg.off("progress", handleProgress);
     logs.detach(ffmpeg);
     onDebug?.({ type: "state", message: "preview finished" });
+    if (runId === prepRunId) prepState = "idle";
+  }
+}
+
+export const ANALYSIS_PCM_SAMPLE_RATE = 8000;
+
+/**
+ * Decode the first audio track to low-rate mono PCM (s16le) for waveform and
+ * auto-sync analysis. Decode-only, so much faster than the AAC playback prep.
+ */
+export async function extractPcmForAnalysis(
+  file: File,
+  onProgress: (progress: number) => void,
+  signal?: AbortSignal,
+  onDebug?: (event: PrepDebugEvent) => void,
+): Promise<Int16Array> {
+  const runId = ++prepRunId;
+  onDebug?.({ type: "state", message: `pcm analysis start: ${file.name}` });
+
+  if (!ffmpegInstance?.loaded) prepState = "loading-tools";
+  const logs = new FfmpegLogCapture(onDebug);
+  const ffmpeg = await getFFmpeg();
+
+  if (runId === prepRunId) prepState = "preparing";
+  logs.attach(ffmpeg);
+
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+  let cleanup = async () => {};
+  const handleProgress = ({ progress }: { progress: number }) => {
+    onProgress(Math.max(0, Math.min(1, progress)));
+  };
+  ffmpeg.on("progress", handleProgress);
+
+  try {
+    logs.reset();
+    const mounted = await mountInputFile(ffmpeg, file);
+    cleanup = mounted.cleanup;
+    await deleteStaleOutputs(ffmpeg);
+
+    const args = [
+      "-i", mounted.inputPath,
+      "-map", "0:a:0",
+      "-vn",
+      "-ac", "1",
+      "-ar", String(ANALYSIS_PCM_SAMPLE_RATE),
+      "-f", "s16le",
+      "analysis.pcm",
+    ];
+    onDebug?.({ type: "state", message: `pcm exec start: ffmpeg ${args.join(" ")}` });
+    const exitCode = await ffmpeg.exec(args, undefined, { signal });
+    onDebug?.({ type: "state", message: `pcm exec finished with code ${exitCode}` });
+    if (exitCode !== 0) throw buildPrepError(logs, new Error(`ffmpeg exited with code ${exitCode}`));
+
+    const data = await ffmpeg.readFile("analysis.pcm");
+    onDebug?.({ type: "state", message: `pcm read done: ${Math.round((data as Uint8Array).byteLength / 1024 / 1024)} MB` });
+    await ffmpeg.deleteFile("analysis.pcm");
+    await cleanup();
+
+    const bytes = data as Uint8Array;
+    return new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+  } catch (error) {
+    onDebug?.({ type: "state", message: `pcm error: ${formatError(error, "unknown")}` });
+    await deleteStaleOutputs(ffmpeg);
+    await cleanup();
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    if (error instanceof Error && !/allocation failed|RangeError/i.test(error.message)) throw error;
+    throw buildPrepError(logs, error);
+  } finally {
+    ffmpeg.off("progress", handleProgress);
+    logs.detach(ffmpeg);
+    onDebug?.({ type: "state", message: "pcm analysis finished" });
     if (runId === prepRunId) prepState = "idle";
   }
 }

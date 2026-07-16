@@ -24,9 +24,11 @@ import {
 } from "../utils/subtitleEdit";
 import { formatShortcut, isEditableTarget, isInteractiveTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
 import { useMediaPlayback } from "../hooks/useMediaPlayback";
+import { useAudioAnalysis } from "../hooks/useAudioAnalysis";
 import { MediaStage } from "./sync/MediaStage";
 import { SubtitleGrid, SubtitleGridEmpty } from "./sync/SubtitleGrid";
 import { Transport } from "./sync/Transport";
+import { Waveform } from "./sync/Waveform";
 import { SyncPointsPanel, SyncMode, SyncPoint } from "./sync/SyncPointsPanel";
 import { FpsPanel, FPS_23976 } from "./sync/FpsPanel";
 import { InfoPanel } from "./sync/InfoPanel";
@@ -67,6 +69,7 @@ export function VideoSync() {
     videoUrl,
     audioUrl,
     playbackMode,
+    sourceFile,
     videoName,
     videoPrepared,
     audioPrepStage,
@@ -94,6 +97,9 @@ export function VideoSync() {
     handleVideoElementError,
     handleAudioElementError,
   } = useMediaPlayback();
+
+  const analysisReady = Boolean(sourceFile) && mediaReady && !videoBusy && !fullAudioBusy;
+  const audioAnalysis = useAudioAnalysis(sourceFile, analysisReady);
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
@@ -728,6 +734,21 @@ export function VideoSync() {
             onPlayingChange={setIsPlaying}
             onVideoElementError={handleVideoElementError}
             onAudioElementError={handleAudioElementError}
+          />
+
+          <Waveform
+            analysis={audioAnalysis.analysis}
+            status={audioAnalysis.status}
+            progress={audioAnalysis.progress}
+            error={audioAnalysis.error}
+            currentMs={currentMs}
+            durationMs={durationMs}
+            subtitles={editableSubtitles}
+            timingTransform={timingTransform}
+            activeSubtitleIndex={activeSubtitleIndex}
+            selectedSubtitleIndexes={selectedSubtitleIndexes}
+            onSeekToMs={seekToMs}
+            onSelectSubtitle={focusSubtitleRow}
           />
 
           <Transport
