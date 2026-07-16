@@ -26,7 +26,7 @@ import {
   putCachedPreparedVideo,
 } from "../utils/videoPrepCache";
 import { formatError } from "../utils/formatError";
-import { formatShortcut, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
+import { formatShortcut, isEditableTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
 import type { PlaybackMode, PreparedPlayback, PrepDebugEvent, VideoLoadPhase } from "../utils/videoPrepTypes";
 
 function formatOffset(ms: number): string {
@@ -502,7 +502,7 @@ export function VideoSync() {
     setAudioPrepStage("preview");
     setVideoLoadPhase("ready");
     setVideoPrepProgress(1);
-    setVideoPrepMessage("Preview audio ready. Full audio prep is paused to avoid browser memory pressure.");
+    setVideoPrepMessage("Preview audio ready. Preparing full audio in background…");
     setCurrentMs(0);
     setDurationMs(0);
     setVideoError("");
@@ -623,7 +623,41 @@ export function VideoSync() {
 
           if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
           applyPreviewPlayback(preview, file);
-          addDebugLog("preview audio ready; full audio prep paused to avoid browser memory pressure");
+          addDebugLog("preview audio ready; preparing full audio in background");
+
+          setAudioPrepStage("full-preparing");
+          setVideoPrepProgress(0);
+          try {
+            const fullAudio = await prepareVideoForBrowser(
+              file,
+              (progress) => {
+                if (loadId !== videoLoadIdRef.current) return;
+                setVideoPrepProgress(progress.progress);
+              },
+              abortController.signal,
+              addPrepDebug,
+            );
+
+            if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+
+            await putCachedPreparedVideo(file, fullAudio);
+            cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
+            cacheIndexRef.current.set(preparedVideoCacheKey(file), {
+              blobSize: fullAudio.blob.size,
+              mode: fullAudio.mode,
+              createdAt: Date.now(),
+            });
+            addDebugLog("full audio ready; swapping in without interrupting playback");
+            if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+
+            applyFullAudioPlayback(fullAudio);
+          } catch (error) {
+            if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
+            addDebugLog(`full audio prep failed: ${formatError(error, "unknown")}`);
+            setAudioPrepStage("preview");
+            setVideoPrepProgress(1);
+            setVideoPrepMessage("Full audio prep failed — only the preview audio is available.");
+          }
           return;
         }
 
@@ -1081,6 +1115,7 @@ export function VideoSync() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return;
       if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
         event.preventDefault();
         mergeSelectedSubtitles();

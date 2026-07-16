@@ -22,6 +22,14 @@ export function formatShortcut(binding: ShortcutBinding): string {
   ].filter(Boolean).join(isMacPlatform() ? "" : "+");
 }
 
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement;
+}
+
 export function matchesShortcut(event: KeyboardEvent, binding: ShortcutBinding): boolean {
   const primaryPressed = isMacPlatform() ? event.metaKey : event.ctrlKey;
   const primaryMatches = binding.primary ? primaryPressed : !primaryPressed;
