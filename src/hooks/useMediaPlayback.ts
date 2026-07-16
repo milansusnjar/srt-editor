@@ -286,7 +286,9 @@ export function useMediaPlayback() {
               ? `cache index hit: ${cacheEntry.mode}, ${Math.round(cacheEntry.blobSize / 1024 / 1024)} MB; data read start`
               : "cache index not ready; data read start",
           );
-          const cached = await withTimeout(getCachedPreparedVideo(file), 1500);
+          // when the index says the entry exists, a large blob read can
+          // legitimately take a while — don't fall through to a full re-prep
+          const cached = await withTimeout(getCachedPreparedVideo(file), cacheEntry ? 15000 : 1500);
           const cacheReadMs = Math.round(performance.now() - cacheReadStartedAt);
           if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
           if (cached) {
@@ -358,13 +360,17 @@ export function useMediaPlayback() {
 
             if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
-            await putCachedPreparedVideo(file, fullAudio);
-            cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
-            cacheIndexRef.current.set(preparedVideoCacheKey(file), {
-              blobSize: fullAudio.blob.size,
-              mode: fullAudio.mode,
-              createdAt: Date.now(),
-            });
+            try {
+              await putCachedPreparedVideo(file, fullAudio);
+              cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
+              cacheIndexRef.current.set(preparedVideoCacheKey(file), {
+                blobSize: fullAudio.blob.size,
+                mode: fullAudio.mode,
+                createdAt: Date.now(),
+              });
+            } catch (cacheError) {
+              addDebugLog(`cache write failed: ${formatError(cacheError, "unknown")} — continuing without cache`);
+            }
             addDebugLog("full audio ready; swapping in without interrupting playback");
             if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
@@ -393,14 +399,18 @@ export function useMediaPlayback() {
 
         if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
-        await putCachedPreparedVideo(file, prepared);
-        cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
-        cacheIndexRef.current.set(preparedVideoCacheKey(file), {
-          blobSize: prepared.blob.size,
-          mode: prepared.mode,
-          createdAt: Date.now(),
-        });
-        addDebugLog("cache write done");
+        try {
+          await putCachedPreparedVideo(file, prepared);
+          cacheIndexRef.current = new Map(cacheIndexRef.current ?? []);
+          cacheIndexRef.current.set(preparedVideoCacheKey(file), {
+            blobSize: prepared.blob.size,
+            mode: prepared.mode,
+            createdAt: Date.now(),
+          });
+          addDebugLog("cache write done");
+        } catch (cacheError) {
+          addDebugLog(`cache write failed: ${formatError(cacheError, "unknown")} — continuing without cache`);
+        }
         if (loadId !== videoLoadIdRef.current || abortController.signal.aborted) return;
 
         applyPreparedPlayback(prepared, file, true);

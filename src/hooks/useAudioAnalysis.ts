@@ -61,7 +61,23 @@ export function useAudioAnalysis(
       setStatus("waiting");
       setProgress(0);
       setError("");
-      return;
+
+      // a cached analysis needs no ffmpeg — serve it immediately instead of
+      // waiting for the playback-prep chain to finish
+      let stale = false;
+      void getCachedAnalysis(sourceFile)
+        .then((cached) => {
+          if (stale || !cached || runFileRef.current === sourceFile) return;
+          runFileRef.current = sourceFile;
+          onDebugRef.current?.({ type: "state", message: "analysis cache hit (before prep finished)" });
+          setAnalysis(cached);
+          setStatus("done");
+          setProgress(1);
+        })
+        .catch(() => undefined);
+      return () => {
+        stale = true;
+      };
     }
 
     runFileRef.current = sourceFile;

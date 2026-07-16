@@ -1,7 +1,9 @@
 import type { PlaybackMode, PreparedPlayback } from "./videoPrepTypes";
 
 const DB_NAME = "srt-editor-video-prep";
-const DB_VERSION = 1;
+// v2: databases created by older builds lack the "prepared-index" store; the
+// version bump makes onupgradeneeded fire and create whatever is missing.
+const DB_VERSION = 2;
 const STORE = "prepared";
 const INDEX_STORE = "prepared-index";
 const MAX_CACHE_BYTES = 200 * 1024 * 1024;
