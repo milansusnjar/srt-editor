@@ -2,13 +2,13 @@
 
 ## Project Overview
 
-Browser-based .srt subtitle file processor. Users drop .srt files, configure plugins, run them, and download the results. Built with Preact + TypeScript + Vite.
+Browser-based .srt subtitle file processor with two pages: **Fix Subtitles** (`/`) — drop .srt files, configure plugins, run them, download results — and **Sync Timing** (`/sync`) — sync subtitles against a video/audio file with a waveform view and audio-based auto-sync. Built with Preact + TypeScript + Vite.
 
 ## Architecture
 
 ```
 src/
-├── main.tsx                  — App component + render entry point
+├── main.tsx                  — App component + render entry point + page routing (/ vs /sync)
 ├── types.ts                  — Shared interfaces (Subtitle, SrtFile, PluginConfig, PluginParam, FileProcessingLog)
 ├── srt.ts                    — SRT parser (parseSrt) and serializer (serializeSrt)
 ├── constants.ts              — Global constants (e.g. MIN_SUBTITLE_BUFFER_MS)
@@ -23,15 +23,40 @@ src/
 │   ├── Modal.tsx             — Generic modal (backdrop, header, close, body)
 │   ├── DiffView.tsx          — Side-by-side diff content
 │   ├── LogView.tsx           — Processing log content
-│   └── InfoView.tsx          — Subtitle stats modal (before/after)
+│   ├── InfoView.tsx          — Subtitle stats modal (before/after)
+│   ├── VideoSync.tsx         — Sync Timing page container (state + composition)
+│   └── sync/
+│       ├── MediaStage.tsx    — Video drop zone, video/audio elements, prep overlays
+│       ├── Waveform.tsx      — Canvas waveform with subtitle cue overlay, zoom, click-to-seek
+│       ├── Transport.tsx     — Play/pause, scrub bar, ±100ms/±1s buttons
+│       ├── SubtitleGrid.tsx  — Editable subtitle table + selected-row editor
+│       ├── AutoSyncPanel.tsx — Auto-sync button, progress, result + confidence
+│       ├── SyncPointsPanel.tsx — Offset / two-point sync controls
+│       ├── FpsPanel.tsx      — FPS presets (FPS_OPTIONS, FPS_23976)
+│       └── InfoPanel.tsx     — Subtitle stats + CPS/duration threshold navigation
 ├── hooks/
 │   ├── usePluginState.ts     — Plugin state + localStorage persistence (+ setAllStates for presets)
-│   └── usePresets.ts         — Presets (built-ins + user) CRUD + localStorage persistence
+│   ├── usePresets.ts         — Presets (built-ins + user) CRUD + localStorage persistence
+│   ├── useMediaPlayback.ts   — Media elements, playback/seek state, video/audio prep flow
+│   └── useAudioAnalysis.ts   — Runs PCM extraction + analysis when playback prep is done
 ├── utils/
 │   ├── icons.tsx             — SVG icon components (DownloadIcon, DiffIcon, InfoIcon, LogIcon)
 │   ├── files.ts              — fileChanged(), getDownloadName(), downloadFile(), encodingLabel/Class
 │   ├── diff.ts               — computeDiff() pure function
-│   └── subInfo.ts            — computeSubInfo() subtitle statistics
+│   ├── subInfo.ts            — computeSubInfo() subtitle statistics
+│   ├── subtitleText.ts       — stripSubtitleTags(), visibleCharCount() (single source of truth)
+│   ├── subtitleEdit.ts       — Pure subtitle editing helpers (merge/split/balance/reindex)
+│   ├── timing.ts             — TimingTransform (offset + scale), two-point solve
+│   ├── shortcuts.ts          — Keyboard shortcut matching/formatting helpers
+│   ├── videoProbe.ts         — Container + unsupported-audio detection from file bytes
+│   ├── videoPrep.ts          — ffmpeg.wasm playback prep + extractPcmForAnalysis()
+│   ├── videoPrepCache.ts     — IndexedDB cache for prepared playback blobs (LRU-capped)
+│   ├── videoPrepTypes.ts     — Prep/playback shared types
+│   ├── audioAnalysis.ts      — computeAudioAnalysis(): 10ms peaks + energy from PCM
+│   ├── audioAnalysisCache.ts — IndexedDB cache for analysis results
+│   ├── autoSync.ts           — Auto-sync: energy VAD + FFT cross-correlation over scale candidates
+│   ├── fft.ts                — Radix-2 FFT
+│   └── formatError.ts        — formatError() helper
 └── plugins/
     ├── index.ts              — Plugin registry, controls execution order
     ├── dialogDash.ts         — Dialog Dash plugin (remove first dash)
@@ -75,6 +100,13 @@ src/
 - State: `files`, `hasRun`, `processingLogs`, `modal` via `useState`; plugin state via `usePluginState` hook with localStorage sync.
 - Styles are in `index.html` `<style>` block — CSS class names and IDs are preserved for compatibility.
 - Modal system uses conditional rendering + `useEffect` for body scroll lock and Escape key.
+
+### Sync Timing page
+- Playback strategy for MKV/unsupported audio: Chrome plays the raw MKV video track natively (silent); audio is transcoded to AAC with ffmpeg.wasm and played through a hidden `<audio>` element, drift-corrected against `video.currentTime` ("dual" mode). Files >150 MB get a 5-minute preview first, then full audio in the background.
+- There is a **single shared ffmpeg.wasm worker** — never run two prep jobs concurrently. `useAudioAnalysis` waits for playback prep to finish before extracting PCM.
+- Waveform + auto-sync work on `AudioAnalysis` (10 ms peak + RMS energy frames from 8 kHz mono PCM), cached in IndexedDB alongside the prepared-playback cache.
+- Auto-sync (`utils/autoSync.ts`) is ffsubsync-style: binary speech signal (energy quantile threshold) cross-correlated via FFT with the subtitle on/off signal, over a fixed set of framerate-ratio scale candidates; the result feeds `TimingTransform` (offsetMs + scale) and reports a confidence score.
+- All timing edits are non-destructive: raw subtitle times stay untouched; `TimingTransform` is applied on preview/download.
 
 ## Commands
 
