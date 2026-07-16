@@ -24,6 +24,10 @@ interface PrepStrategy {
 
 const STREAM_MAP = ["-map", "0:v:0", "-map", "0:a:0", "-sn", "-dn"];
 
+// Plain copy first: MKV stores H.264 in AVCC form, which maps directly to MP4.
+// The dump_extra variant injects Annex-B extradata into the AVCC stream and
+// corrupts it ("Invalid NAL unit size") for normal files, so it is only a
+// fallback for streams where the plain copy fails outright.
 const COPY_STRATEGIES: PrepStrategy[] = [
   {
     label: "copy video stream",
@@ -33,8 +37,6 @@ const COPY_STRATEGIES: PrepStrategy[] = [
     outputArgs: [
       ...STREAM_MAP,
       "-c:v", "copy",
-      "-bsf:v", "dump_extra",
-      "-tag:v", "avc1",
       "-c:a", "aac",
       "-b:a", "128k",
       "-ac", "2",
@@ -42,13 +44,15 @@ const COPY_STRATEGIES: PrepStrategy[] = [
     ],
   },
   {
-    label: "copy video without bitstream filter",
+    label: "copy video with dump_extra bitstream filter",
     mode: "video",
     outputName: "output.mp4",
     mimeType: "video/mp4",
     outputArgs: [
       ...STREAM_MAP,
       "-c:v", "copy",
+      "-bsf:v", "dump_extra",
+      "-tag:v", "avc1",
       "-c:a", "aac",
       "-b:a", "128k",
       "-ac", "2",

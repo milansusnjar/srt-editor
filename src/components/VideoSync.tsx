@@ -23,6 +23,8 @@ import {
   subtitlesEqual,
 } from "../utils/subtitleEdit";
 import { formatShortcut, isEditableTarget, isInteractiveTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
+import { computeAutoSync, AutoSyncResult } from "../utils/autoSync";
+import { formatError } from "../utils/formatError";
 import { useMediaPlayback } from "../hooks/useMediaPlayback";
 import { useAudioAnalysis } from "../hooks/useAudioAnalysis";
 import { MediaStage } from "./sync/MediaStage";
@@ -32,6 +34,7 @@ import { Waveform } from "./sync/Waveform";
 import { SyncPointsPanel, SyncMode, SyncPoint } from "./sync/SyncPointsPanel";
 import { FpsPanel, FPS_23976 } from "./sync/FpsPanel";
 import { InfoPanel } from "./sync/InfoPanel";
+import { AutoSyncPanel, AutoSyncStatus } from "./sync/AutoSyncPanel";
 
 function formatOffset(ms: number): string {
   const sign = ms >= 0 ? "+" : "-";
@@ -100,6 +103,10 @@ export function VideoSync() {
 
   const analysisReady = Boolean(sourceFile) && mediaReady && !videoBusy && !fullAudioBusy;
   const audioAnalysis = useAudioAnalysis(sourceFile, analysisReady);
+  const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus>("idle");
+  const [autoSyncMessage, setAutoSyncMessage] = useState("");
+  const [autoSyncResult, setAutoSyncResult] = useState<AutoSyncResult | null>(null);
+  const [autoSyncError, setAutoSyncError] = useState("");
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
@@ -183,6 +190,12 @@ export function VideoSync() {
   useEffect(() => {
     setCustomScale(null);
   }, [syncMode]);
+
+  useEffect(() => {
+    setAutoSyncStatus("idle");
+    setAutoSyncResult(null);
+    setAutoSyncError("");
+  }, [subtitleFile?.name, sourceFile]);
 
   useEffect(() => {
     setSelectedSubtitleIndexes((prev) => {
@@ -618,6 +631,38 @@ export function VideoSync() {
     return () => document.removeEventListener("keydown", listener);
   }, []);
 
+  const runAutoSync = async () => {
+    if (!audioAnalysis.analysis || !subtitleFile) return;
+    setAutoSyncStatus("running");
+    setAutoSyncMessage("Detecting speech…");
+    setAutoSyncError("");
+    try {
+      const result = await computeAutoSync(
+        audioAnalysis.analysis,
+        subtitleFile.subtitles,
+        (progress) => setAutoSyncMessage(`${progress.message} (${progress.step}/${progress.totalSteps})`),
+      );
+      if (Math.abs(result.scale - 1) < 0.0005) {
+        setCustomScale(null);
+        setSubtitleFps(FPS_23976);
+        setVideoFps(FPS_23976);
+      } else if (result.fpsPair) {
+        setCustomScale(null);
+        setSubtitleFps(result.fpsPair.subtitleFps);
+        setVideoFps(result.fpsPair.videoFps);
+      } else {
+        setCustomScale(result.scale);
+      }
+      setOffsetMs(result.offsetMs);
+      setAutoSyncResult(result);
+      setAutoSyncStatus("done");
+      setSubtitleError("");
+    } catch (error) {
+      setAutoSyncStatus("error");
+      setAutoSyncError(formatError(error, "Auto-sync failed."));
+    }
+  };
+
   const applySync = () => {
     if (!pointASubtitle || syncPointA.videoMs === null) {
       setSubtitleError("Select Point A and capture a video time first.");
@@ -830,6 +875,17 @@ export function VideoSync() {
               Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
             </button>
           </div>
+
+          <AutoSyncPanel
+            analysisStatus={audioAnalysis.status}
+            analysisProgress={audioAnalysis.progress}
+            hasSubtitles={Boolean(subtitleFile)}
+            status={autoSyncStatus}
+            message={autoSyncMessage}
+            result={autoSyncResult}
+            error={autoSyncError}
+            onRun={() => void runAutoSync()}
+          />
 
           <SyncPointsPanel
             syncMode={syncMode}

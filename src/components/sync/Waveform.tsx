@@ -60,6 +60,7 @@ export function Waveform({
   const scale = getTransformScale(timingTransform);
   const offsetMs = timingTransform.offsetMs;
 
+  // container only exists while status !== "idle", so re-attach on status change
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -68,7 +69,7 @@ export function Waveform({
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [status]);
 
   const spanMs = spanMsSetting === 0 ? Math.max(totalMs, 1) : spanMsSetting;
   const windowStartMs = Math.max(0, Math.min(currentMs - spanMs / 2, totalMs - spanMs));
