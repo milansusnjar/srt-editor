@@ -19,6 +19,7 @@ interface SyncPointRowProps {
   pointSubtitle: Subtitle | null;
   subtitles: Subtitle[];
   mediaReady: boolean;
+  captureKey: string;
   onLineChange: (line: number) => void;
   onSeek: () => void;
   onCapture: () => void;
@@ -30,6 +31,7 @@ function SyncPointRow({
   pointSubtitle,
   subtitles,
   mediaReady,
+  captureKey,
   onLineChange,
   onSeek,
   onCapture,
@@ -70,9 +72,10 @@ function SyncPointRow({
           class="btn-secondary"
           type="button"
           disabled={!mediaReady || !pointSubtitle}
+          title={`Capture current video time (${captureKey})`}
           onClick={onCapture}
         >
-          Use
+          Use <kbd>{captureKey}</kbd>
         </button>
       </div>
     </div>
@@ -144,6 +147,7 @@ export function SyncPointsPanel({
       <div class="sync-panel-body">
         <SyncPointRow
           label="Point A subtitle"
+          captureKey="A"
           point={syncPointA}
           pointSubtitle={pointASubtitle}
           subtitles={subtitles}
@@ -156,6 +160,7 @@ export function SyncPointsPanel({
         {syncMode === "two-point" && (
           <SyncPointRow
             label="Point B subtitle"
+            captureKey="B"
             point={syncPointB}
             pointSubtitle={pointBSubtitle}
             subtitles={subtitles}

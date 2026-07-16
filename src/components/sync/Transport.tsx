@@ -25,6 +25,7 @@ export function Transport({
         class="btn-primary"
         type="button"
         disabled={!mediaReady}
+        title="Space"
         onClick={onTogglePlayback}
       >
         {isPlaying ? "Pause" : "Play"}
@@ -45,10 +46,10 @@ export function Transport({
         />
       </label>
       <div class="sync-transport-adjusters">
-        <button type="button" disabled={!mediaReady} onClick={() => onSeekBy(-100)}>-100ms</button>
-        <button type="button" disabled={!mediaReady} onClick={() => onSeekBy(100)}>+100ms</button>
-        <button type="button" disabled={!mediaReady} onClick={() => onSeekBy(-1000)}>-1s</button>
-        <button type="button" disabled={!mediaReady} onClick={() => onSeekBy(1000)}>+1s</button>
+        <button type="button" disabled={!mediaReady} title="Shift+←" onClick={() => onSeekBy(-100)}>-100ms</button>
+        <button type="button" disabled={!mediaReady} title="Shift+→" onClick={() => onSeekBy(100)}>+100ms</button>
+        <button type="button" disabled={!mediaReady} title="←" onClick={() => onSeekBy(-1000)}>-1s</button>
+        <button type="button" disabled={!mediaReady} title="→" onClick={() => onSeekBy(1000)}>+1s</button>
       </div>
     </div>
   );

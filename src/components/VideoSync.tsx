@@ -22,7 +22,7 @@ import {
   subtitleCps,
   subtitlesEqual,
 } from "../utils/subtitleEdit";
-import { formatShortcut, isEditableTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
+import { formatShortcut, isEditableTarget, isInteractiveTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
 import { useMediaPlayback } from "../hooks/useMediaPlayback";
 import { MediaStage } from "./sync/MediaStage";
 import { SubtitleGrid, SubtitleGridEmpty } from "./sync/SubtitleGrid";
@@ -47,6 +47,15 @@ const SHORTCUTS = {
   mergeSelected: { id: "mergeSelected", key: "k", primary: true },
   splitSelected: { id: "splitSelected", key: "k", primary: true, shift: true },
   smartBalance: { id: "smartBalance", key: "e", primary: true },
+  playPause: { id: "playPause", key: " " },
+  seekBack: { id: "seekBack", key: "arrowleft" },
+  seekForward: { id: "seekForward", key: "arrowright" },
+  seekBackFine: { id: "seekBackFine", key: "arrowleft", shift: true },
+  seekForwardFine: { id: "seekForwardFine", key: "arrowright", shift: true },
+  prevSubtitle: { id: "prevSubtitle", key: "arrowup" },
+  nextSubtitle: { id: "nextSubtitle", key: "arrowdown" },
+  capturePointA: { id: "capturePointA", key: "a" },
+  capturePointB: { id: "capturePointB", key: "b" },
 } satisfies Record<string, ShortcutBinding>;
 
 export function VideoSync() {
@@ -536,26 +545,72 @@ export function VideoSync() {
     });
   };
 
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (isEditableTarget(event.target)) return;
-      if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
-        event.preventDefault();
-        mergeSelectedSubtitles();
-      }
-      if (matchesShortcut(event, SHORTCUTS.splitSelected)) {
-        event.preventDefault();
-        splitSelectedSubtitle();
-      }
-      if (matchesShortcut(event, SHORTCUTS.smartBalance)) {
-        event.preventDefault();
-        smartBalanceSelectedSubtitle();
-      }
-    };
+  const stepSelectedSubtitleRow = (delta: number) => {
+    if (editableSubtitles.length === 0) return;
+    const current = selectedEditorIndex >= 0 ? selectedEditorIndex : activeSubtitleIndex;
+    const next = current < 0
+      ? (delta > 0 ? 0 : editableSubtitles.length - 1)
+      : Math.max(0, Math.min(editableSubtitles.length - 1, current + delta));
+    focusSubtitleRow(next);
+  };
 
-    document.addEventListener("keydown", handleShortcut);
-    return () => document.removeEventListener("keydown", handleShortcut);
-  });
+  const handleShortcut = (event: KeyboardEvent) => {
+    if (isEditableTarget(event.target)) return;
+    if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
+      event.preventDefault();
+      mergeSelectedSubtitles();
+    }
+    if (matchesShortcut(event, SHORTCUTS.splitSelected)) {
+      event.preventDefault();
+      splitSelectedSubtitle();
+    }
+    if (matchesShortcut(event, SHORTCUTS.smartBalance)) {
+      event.preventDefault();
+      smartBalanceSelectedSubtitle();
+    }
+    if (matchesShortcut(event, SHORTCUTS.playPause) && !isInteractiveTarget(event.target)) {
+      if (!mediaReady) return;
+      event.preventDefault();
+      togglePlayback();
+    }
+    if (matchesShortcut(event, SHORTCUTS.seekBack) || matchesShortcut(event, SHORTCUTS.seekBackFine)) {
+      if (!mediaReady) return;
+      event.preventDefault();
+      seekBy(event.shiftKey ? -100 : -1000);
+    }
+    if (matchesShortcut(event, SHORTCUTS.seekForward) || matchesShortcut(event, SHORTCUTS.seekForwardFine)) {
+      if (!mediaReady) return;
+      event.preventDefault();
+      seekBy(event.shiftKey ? 100 : 1000);
+    }
+    if (matchesShortcut(event, SHORTCUTS.prevSubtitle)) {
+      event.preventDefault();
+      stepSelectedSubtitleRow(-1);
+    }
+    if (matchesShortcut(event, SHORTCUTS.nextSubtitle)) {
+      event.preventDefault();
+      stepSelectedSubtitleRow(1);
+    }
+    if (matchesShortcut(event, SHORTCUTS.capturePointA)) {
+      if (!mediaReady || !pointASubtitle) return;
+      event.preventDefault();
+      captureSyncPoint("a");
+    }
+    if (matchesShortcut(event, SHORTCUTS.capturePointB)) {
+      if (!mediaReady || !pointBSubtitle || syncMode !== "two-point") return;
+      event.preventDefault();
+      captureSyncPoint("b");
+    }
+  };
+
+  const shortcutHandlerRef = useRef(handleShortcut);
+  shortcutHandlerRef.current = handleShortcut;
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => shortcutHandlerRef.current(event);
+    document.addEventListener("keydown", listener);
+    return () => document.removeEventListener("keydown", listener);
+  }, []);
 
   const applySync = () => {
     if (!pointASubtitle || syncPointA.videoMs === null) {
