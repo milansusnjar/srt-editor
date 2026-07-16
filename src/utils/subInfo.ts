@@ -1,4 +1,5 @@
 import { Subtitle } from "../types";
+import { stripSubtitleTags as stripTags } from "./subtitleText";
 
 export interface SubtitleStat {
   value: number;
@@ -18,12 +19,6 @@ export interface SubtitleInfo {
   shortDuration: Record<number, number>;
   totalCount: number;
   totalDurationMs: number;
-}
-
-function stripTags(text: string): string {
-  return text
-    .replace(/<\/?(?:b|i|u|font)(?: [^>]*)?\s*>/gi, "")
-    .replace(/\{\/?\s*[biu]\s*}/gi, "");
 }
 
 export function computeSubInfo(subtitles: Subtitle[]): SubtitleInfo {

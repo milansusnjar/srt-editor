@@ -1,21 +1,10 @@
 import { PluginConfig, Subtitle } from "../types";
 import { MIN_SUBTITLE_BUFFER_MS } from "../constants";
 import { DEFAULT_MIN_GAP_MS } from "./gap";
+import { visibleCharCount as charCount } from "../utils/subtitleText";
 
 /** Default maximum characters per second */
 const DEFAULT_MAX_CPS = 25;
-
-function stripTags(text: string): string {
-  return text
-    // HTML tags: <b>, </b>, <i>, </i>, <u>, </u>, <font color="...">, </font>
-    .replace(/<\/?(?:b|i|u|font)(?: [^>]*)?\s*>/gi, "")
-    // SRT curly-brace tags: {b}, {/b}, {i}, {/i}, {u}, {/u}
-    .replace(/\{\/?\s*[biu]\s*}/gi, "");
-}
-
-function charCount(lines: string[]): number {
-  return lines.map(stripTags).join("").length;
-}
 
 export const cpsPlugin: PluginConfig = {
   id: "cps",
