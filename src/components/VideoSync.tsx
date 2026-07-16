@@ -102,7 +102,7 @@ export function VideoSync() {
   } = useMediaPlayback();
 
   const analysisReady = Boolean(sourceFile) && mediaReady && !videoBusy && !fullAudioBusy;
-  const audioAnalysis = useAudioAnalysis(sourceFile, analysisReady);
+  const audioAnalysis = useAudioAnalysis(sourceFile, analysisReady, durationMs);
   const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus>("idle");
   const [autoSyncMessage, setAutoSyncMessage] = useState("");
   const [autoSyncResult, setAutoSyncResult] = useState<AutoSyncResult | null>(null);

@@ -17,6 +17,36 @@ export interface AudioAnalysis {
   durationMs: number;
 }
 
+/**
+ * Concatenate per-chunk analyses into one. Every chunk except the last is
+ * padded/truncated to exactly `framesPerChunk` so that boundary jitter from
+ * ffmpeg's chunk seeks cannot accumulate into a drift of absolute positions.
+ */
+export function combineAnalyses(chunks: AudioAnalysis[], framesPerChunk: number): AudioAnalysis {
+  if (chunks.length === 0) {
+    return { frameMs: ANALYSIS_FRAME_MS, peaks: new Float32Array(0), energy: new Float32Array(0), durationMs: 0 };
+  }
+  if (chunks.length === 1) return chunks[0];
+
+  const frameMs = chunks[0].frameMs;
+  const lastFrames = chunks[chunks.length - 1].peaks.length;
+  const totalFrames = framesPerChunk * (chunks.length - 1) + lastFrames;
+  const peaks = new Float32Array(totalFrames);
+  const energy = new Float32Array(totalFrames);
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const offset = i * framesPerChunk;
+    const copyFrames = i === chunks.length - 1
+      ? chunk.peaks.length
+      : Math.min(framesPerChunk, chunk.peaks.length);
+    peaks.set(chunk.peaks.subarray(0, copyFrames), offset);
+    energy.set(chunk.energy.subarray(0, copyFrames), offset);
+  }
+
+  return { frameMs, peaks, energy, durationMs: totalFrames * frameMs };
+}
+
 export function computeAudioAnalysis(
   pcm: Int16Array,
   sampleRate: number = ANALYSIS_SAMPLE_RATE,

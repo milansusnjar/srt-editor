@@ -515,12 +515,20 @@ export async function prepareAudioPreviewForBrowser(
 
 export const ANALYSIS_PCM_SAMPLE_RATE = 8000;
 
+export interface PcmChunkRange {
+  startSeconds: number;
+  durationSeconds: number;
+}
+
 /**
- * Decode the first audio track to low-rate mono PCM (s16le) for waveform and
- * auto-sync analysis. Decode-only, so much faster than the AAC playback prep.
+ * Decode a slice of the first audio track to low-rate mono PCM (s16le) for
+ * waveform and auto-sync analysis. Callers extract the file in chunks so the
+ * wasm filesystem never holds more than one slice — a whole movie's PCM at
+ * once grows the ffmpeg heap past what the renderer can afford.
  */
 export async function extractPcmForAnalysis(
   file: File,
+  range: PcmChunkRange,
   onProgress: (progress: number) => void,
   signal?: AbortSignal,
   onDebug?: (event: PrepDebugEvent) => void,
@@ -550,6 +558,8 @@ export async function extractPcmForAnalysis(
     await deleteStaleOutputs(ffmpeg);
 
     const args = [
+      "-ss", String(range.startSeconds),
+      "-t", String(range.durationSeconds),
       "-i", mounted.inputPath,
       "-map", "0:a:0",
       "-vn",
