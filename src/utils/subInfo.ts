@@ -11,6 +11,8 @@ export const SHORT_DURATION_THRESHOLDS = [1000, 1500, 2000] as const;
 
 export interface SubtitleInfo {
   maxCps: SubtitleStat;
+  minCps: SubtitleStat;
+  avgCps: number;
   maxLineLength: SubtitleStat;
   maxDuration: SubtitleStat;
   minDuration: SubtitleStat;
@@ -30,6 +32,8 @@ export function computeSubInfo(subtitles: Subtitle[]): SubtitleInfo {
 
   const info: SubtitleInfo = {
     maxCps: { value: 0, line: 0 },
+    minCps: { value: Infinity, line: 0 },
+    avgCps: 0,
     maxLineLength: { value: 0, line: 0 },
     maxDuration: { value: 0, line: 0 },
     minDuration: { value: Infinity, line: 0 },
@@ -44,6 +48,8 @@ export function computeSubInfo(subtitles: Subtitle[]): SubtitleInfo {
     info.totalDurationMs = subtitles[subtitles.length - 1].endMs;
   }
 
+  let cpsSum = 0;
+
   for (let i = 0; i < subtitles.length; i++) {
     const sub = subtitles[i];
     const durationMs = sub.endMs - sub.startMs;
@@ -52,8 +58,12 @@ export function computeSubInfo(subtitles: Subtitle[]): SubtitleInfo {
     // CPS
     const chars = sub.lines.map(stripTags).join("").length;
     const cps = durationSec > 0 ? chars / durationSec : 0;
+    cpsSum += cps;
     if (cps > info.maxCps.value) {
       info.maxCps = { value: cps, line: sub.index };
+    }
+    if (cps < info.minCps.value) {
+      info.minCps = { value: cps, line: sub.index };
     }
 
     // CPS distribution
@@ -92,9 +102,12 @@ export function computeSubInfo(subtitles: Subtitle[]): SubtitleInfo {
     }
   }
 
-  // If no subtitles, reset minDuration
+  // If no subtitles, reset minDuration/minCps
   if (subtitles.length === 0) {
     info.minDuration = { value: 0, line: 0 };
+    info.minCps = { value: 0, line: 0 };
+  } else {
+    info.avgCps = cpsSum / subtitles.length;
   }
 
   return info;

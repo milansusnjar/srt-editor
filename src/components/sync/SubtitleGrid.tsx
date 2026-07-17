@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Subtitle } from "../../types";
 import { formatTimestamp, parseTimestamp } from "../../srt";
 import { CPS_THRESHOLDS, SHORT_DURATION_THRESHOLDS, SubtitleInfo } from "../../utils/subInfo";
@@ -83,6 +84,20 @@ export function SubtitleGrid({
   const selectedCpsValue = selectedEditorSubtitle ? subtitleCps(selectedEditorSubtitle).toFixed(1) : "0.0";
   const selectedTextValue = selectedEditorSubtitle ? selectedEditorSubtitle.lines.join("\n") : "";
   const selectedCharacterCount = selectedEditorSubtitle ? subtitleChars(selectedEditorSubtitle) : 0;
+
+  const [statsOpen, setStatsOpen] = useState(false);
+  const statsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!statsOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!statsRef.current?.contains(event.target as Node)) {
+        setStatsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [statsOpen]);
 
   return (
     <section class="sync-subtitle-grid" aria-label="Subtitle lines">
@@ -176,6 +191,51 @@ export function SubtitleGrid({
             </button>
           );
         })}
+        <div class="sync-stats-anchor" ref={statsRef}>
+          <button
+            type="button"
+            class="sync-info-chip sync-stats-chip"
+            onClick={() => setStatsOpen((prev) => !prev)}
+          >
+            📊 Stats
+          </button>
+          {statsOpen && (
+            <div class="sync-stats-popover">
+              <div class="sync-stats-row">
+                <span>Max CPS</span>
+                <button type="button" onClick={() => onFocusRow(subtitleInfo.maxCps.line - 1)}>
+                  <b>{Math.round(subtitleInfo.maxCps.value)}</b> · line {subtitleInfo.maxCps.line}
+                </button>
+              </div>
+              <div class="sync-stats-row">
+                <span>Min CPS</span>
+                <button type="button" onClick={() => onFocusRow(subtitleInfo.minCps.line - 1)}>
+                  <b>{Math.round(subtitleInfo.minCps.value)}</b> · line {subtitleInfo.minCps.line}
+                </button>
+              </div>
+              <div class="sync-stats-row">
+                <span>Avg CPS</span>
+                <b>{subtitleInfo.avgCps.toFixed(1)}</b>
+              </div>
+              <div class="sync-stats-row">
+                <span>Max line length</span>
+                <button type="button" onClick={() => onFocusRow(subtitleInfo.maxLineLength.line - 1)}>
+                  <b>{subtitleInfo.maxLineLength.value}</b> · line {subtitleInfo.maxLineLength.line}
+                </button>
+              </div>
+              <div class="sync-stats-row">
+                <span>Min duration</span>
+                <button type="button" onClick={() => onFocusRow(subtitleInfo.minDuration.line - 1)}>
+                  <b>{subtitleInfo.minDuration.value.toFixed(2)}s</b> · line {subtitleInfo.minDuration.line}
+                </button>
+              </div>
+              <div class="sync-stats-row">
+                <span>Total duration</span>
+                <b>{formatTimestamp(subtitleInfo.totalDurationMs)}</b>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
       <div class="sync-grid-table-wrap">
         <table class="sync-grid-table">

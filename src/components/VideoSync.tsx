@@ -48,6 +48,9 @@ function syncedDownloadName(name: string): string {
   return name.replace(/\.srt$/i, ".synced.srt");
 }
 
+const RAIL_OPEN_KEY = "srt-editor:syncRailOpen";
+const WAVEFORM_OPEN_KEY = "srt-editor:syncWaveformOpen";
+
 const SHORTCUTS = {
   showShortcuts: { id: "showShortcuts", key: "?", shift: true },
   mergeSelected: { id: "mergeSelected", key: "k", primary: true },
@@ -92,6 +95,7 @@ export function VideoSync() {
     hasVisibleVideo,
     getMedia,
     loadVideoFile,
+    clearVideo,
     togglePlayback,
     seekBy,
     seekToMs,
@@ -111,6 +115,10 @@ export function VideoSync() {
   const [showDebugLog, setShowDebugLog] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [videoEnlarged, setVideoEnlarged] = useState(false);
+  const [videoMenuOpen, setVideoMenuOpen] = useState(false);
+  const videoMenuRef = useRef<HTMLDivElement>(null);
+  const [railOpen, setRailOpen] = useState(() => localStorage.getItem(RAIL_OPEN_KEY) !== "0");
+  const [waveformOpen, setWaveformOpen] = useState(() => localStorage.getItem(WAVEFORM_OPEN_KEY) !== "0");
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
@@ -193,6 +201,25 @@ export function VideoSync() {
   useEffect(() => {
     setCustomScale(null);
   }, [syncMode]);
+
+  useEffect(() => {
+    localStorage.setItem(RAIL_OPEN_KEY, railOpen ? "1" : "0");
+  }, [railOpen]);
+
+  useEffect(() => {
+    localStorage.setItem(WAVEFORM_OPEN_KEY, waveformOpen ? "1" : "0");
+  }, [waveformOpen]);
+
+  useEffect(() => {
+    if (!videoMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!videoMenuRef.current?.contains(event.target as Node)) {
+        setVideoMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [videoMenuOpen]);
 
   useEffect(() => {
     setAutoSyncStatus("idle");
@@ -797,6 +824,44 @@ export function VideoSync() {
       onDrop={handleWorkspaceDrop}
     >
       <div class="sync-file-bar">
+        {videoName && (
+          <div class="sync-file-pill sync-video-pill" ref={videoMenuRef} title={videoName}>
+            <span class="file-icon" aria-hidden="true">🎬</span>
+            <span class="file-name">{videoName}</span>
+            <button
+              class="file-menu-trigger"
+              type="button"
+              aria-label="Video options"
+              aria-expanded={videoMenuOpen}
+              onClick={() => setVideoMenuOpen((prev) => !prev)}
+            >
+              ▾
+            </button>
+            {videoMenuOpen && (
+              <div class="sync-file-menu">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVideoMenuOpen(false);
+                    videoInputRef.current?.click();
+                  }}
+                >
+                  Replace video
+                </button>
+                <button
+                  type="button"
+                  class="is-destructive"
+                  onClick={() => {
+                    setVideoMenuOpen(false);
+                    clearVideo();
+                  }}
+                >
+                  Remove video
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {subtitleFile ? (
           <div class="sync-file-pill" title={subtitleFile.name}>
             <button
@@ -856,101 +921,134 @@ export function VideoSync() {
           >
             Debug Log
           </button>
+          <button
+            class={`sync-debug-open${railOpen ? " sync-rail-toggle-active" : ""}`}
+            type="button"
+            title={railOpen ? "Hide sync tools" : "Show sync tools"}
+            onClick={() => setRailOpen((prev) => !prev)}
+          >
+            {railOpen ? "⇥ Hide sync" : "⇤ Sync tools"}
+          </button>
         </div>
       </div>
 
-      <div class="sync-top-row">
-        <MediaStage
-          videoRef={videoRef}
-          audioRef={audioRef}
-          videoInputRef={videoInputRef}
-          videoUrl={videoUrl}
-          audioUrl={audioUrl}
-          playbackMode={playbackMode}
-          videoName={videoName}
-          videoPrepared={videoPrepared}
-          audioPrepStage={audioPrepStage}
-          fullAudioBusy={fullAudioBusy}
-          videoBusy={videoBusy}
-          mediaReady={mediaReady}
-          hasVisibleVideo={hasVisibleVideo}
-          videoPrepProgress={videoPrepProgress}
-          videoPrepMessage={videoPrepMessage}
-          activeSubtitle={activeSubtitle}
-          enlarged={videoEnlarged}
-          onToggleEnlarged={() => setVideoEnlarged((prev) => !prev)}
-          onLoadVideoFile={loadVideoFile}
-          onTimeUpdate={syncCurrentTime}
-          onLoadedMetadata={handleLoadedMetadata}
-          onPlayingChange={setIsPlaying}
-          onVideoElementError={handleVideoElementError}
-          onAudioElementError={handleAudioElementError}
-        />
+      <div class={`sync-body${railOpen ? "" : " rail-closed"}`}>
+        <div class="sync-main">
+          <div class="sync-video-row">
+            <MediaStage
+              videoRef={videoRef}
+              audioRef={audioRef}
+              videoInputRef={videoInputRef}
+              videoUrl={videoUrl}
+              audioUrl={audioUrl}
+              playbackMode={playbackMode}
+              videoPrepared={videoPrepared}
+              audioPrepStage={audioPrepStage}
+              fullAudioBusy={fullAudioBusy}
+              videoBusy={videoBusy}
+              mediaReady={mediaReady}
+              hasVisibleVideo={hasVisibleVideo}
+              videoPrepProgress={videoPrepProgress}
+              videoPrepMessage={videoPrepMessage}
+              activeSubtitle={activeSubtitle}
+              enlarged={videoEnlarged}
+              onToggleEnlarged={() => setVideoEnlarged((prev) => !prev)}
+              onLoadVideoFile={loadVideoFile}
+              onTimeUpdate={syncCurrentTime}
+              onLoadedMetadata={handleLoadedMetadata}
+              onPlayingChange={setIsPlaying}
+              onVideoElementError={handleVideoElementError}
+              onAudioElementError={handleAudioElementError}
+            />
+          </div>
 
-        <aside class="sync-side-panels">
-          <AutoSyncPanel
-            analysisStatus={audioAnalysis.status}
-            analysisProgress={audioAnalysis.progress}
-            hasSubtitles={Boolean(subtitleFile)}
-            status={autoSyncStatus}
-            message={autoSyncMessage}
-            result={autoSyncResult}
-            error={autoSyncError}
-            onRun={() => void runAutoSync()}
-          />
+          {waveformOpen && (
+            <Waveform
+              analysis={audioAnalysis.analysis}
+              status={audioAnalysis.status}
+              progress={audioAnalysis.progress}
+              error={audioAnalysis.error}
+              currentMs={currentMs}
+              durationMs={durationMs}
+              subtitles={editableSubtitles}
+              timingTransform={timingTransform}
+              activeSubtitleIndex={activeSubtitleIndex}
+              selectedSubtitleIndexes={selectedSubtitleIndexes}
+              onSeekToMs={seekToMs}
+              onSelectSubtitle={focusSubtitleRow}
+            />
+          )}
 
-          <SyncPointsPanel
-            syncMode={syncMode}
-            syncPointA={syncPointA}
-            syncPointB={syncPointB}
-            pointASubtitle={pointASubtitle}
-            pointBSubtitle={pointBSubtitle}
-            subtitles={editableSubtitles}
+          <Transport
+            isPlaying={isPlaying}
+            currentMs={currentMs}
             mediaReady={mediaReady}
-            onSyncMode={setSyncMode}
-            onLineChange={updateSyncPointLine}
-            onSeekToLine={seekToSyncPointLine}
-            onCapture={captureSyncPoint}
-            onApply={applySync}
+            waveformOpen={waveformOpen}
+            onTogglePlayback={togglePlayback}
+            onSeekBy={seekBy}
+            onToggleWaveform={() => setWaveformOpen((prev) => !prev)}
           />
 
-          <FpsPanel
-            subtitleFps={subtitleFps}
-            videoFps={videoFps}
-            customScale={customScale}
-            onSubtitleFps={setSubtitleFpsPreset}
-            onVideoFps={setVideoFpsPreset}
-            onResetScale={() => setCustomScale(null)}
-          />
+          {subtitleGrid}
+        </div>
 
+        <aside class="sync-rail">
+          <div class="sync-rail-inner">
+            <div class="sync-rail-header">
+              <span class="sync-rail-label">Sync tools</span>
+              <button class="sync-rail-hide" type="button" onClick={() => setRailOpen(false)}>
+                Hide ⇥
+              </button>
+            </div>
 
+            <AutoSyncPanel
+              analysisStatus={audioAnalysis.status}
+              analysisProgress={audioAnalysis.progress}
+              hasSubtitles={Boolean(subtitleFile)}
+              status={autoSyncStatus}
+              message={autoSyncMessage}
+              result={autoSyncResult}
+              error={autoSyncError}
+              onRun={() => void runAutoSync()}
+            />
+
+            <SyncPointsPanel
+              syncMode={syncMode}
+              syncPointA={syncPointA}
+              syncPointB={syncPointB}
+              pointASubtitle={pointASubtitle}
+              pointBSubtitle={pointBSubtitle}
+              subtitles={editableSubtitles}
+              mediaReady={mediaReady}
+              onSyncMode={setSyncMode}
+              onLineChange={updateSyncPointLine}
+              onSeekToLine={seekToSyncPointLine}
+              onCapture={captureSyncPoint}
+              onApply={applySync}
+            />
+
+            <FpsPanel
+              subtitleFps={subtitleFps}
+              videoFps={videoFps}
+              customScale={customScale}
+              onSubtitleFps={setSubtitleFpsPreset}
+              onVideoFps={setVideoFpsPreset}
+              onResetScale={() => setCustomScale(null)}
+            />
+          </div>
         </aside>
+
+        {!railOpen && (
+          <button
+            class="sync-rail-edge-tab"
+            type="button"
+            title="Show sync tools"
+            onClick={() => setRailOpen(true)}
+          >
+            ◂ SYNC
+          </button>
+        )}
       </div>
-
-      <Waveform
-        analysis={audioAnalysis.analysis}
-        status={audioAnalysis.status}
-        progress={audioAnalysis.progress}
-        error={audioAnalysis.error}
-        currentMs={currentMs}
-        durationMs={durationMs}
-        subtitles={editableSubtitles}
-        timingTransform={timingTransform}
-        activeSubtitleIndex={activeSubtitleIndex}
-        selectedSubtitleIndexes={selectedSubtitleIndexes}
-        onSeekToMs={seekToMs}
-        onSelectSubtitle={focusSubtitleRow}
-      />
-
-      <Transport
-        isPlaying={isPlaying}
-        currentMs={currentMs}
-        mediaReady={mediaReady}
-        onTogglePlayback={togglePlayback}
-        onSeekBy={seekBy}
-      />
-
-      {subtitleGrid}
 
       {videoError && <p class="sync-error">{videoError}</p>}
 

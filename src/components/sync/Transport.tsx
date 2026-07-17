@@ -4,16 +4,20 @@ interface TransportProps {
   isPlaying: boolean;
   currentMs: number;
   mediaReady: boolean;
+  waveformOpen: boolean;
   onTogglePlayback: () => void;
   onSeekBy: (deltaMs: number) => void;
+  onToggleWaveform: () => void;
 }
 
 export function Transport({
   isPlaying,
   currentMs,
   mediaReady,
+  waveformOpen,
   onTogglePlayback,
   onSeekBy,
+  onToggleWaveform,
 }: TransportProps) {
   return (
     <div class="sync-transport">
@@ -35,7 +39,16 @@ export function Transport({
         <button type="button" disabled={!mediaReady} title="←" onClick={() => onSeekBy(-1000)}>-1s</button>
         <button type="button" disabled={!mediaReady} title="→" onClick={() => onSeekBy(1000)}>+1s</button>
       </div>
-      <span class="sync-transport-hint">Click the waveform to seek — use the “All” zoom to jump anywhere.</span>
+      <span class="sync-transport-hint" title="Click the waveform to seek — use the “All” zoom to jump anywhere.">
+        Click the waveform to seek — use the “All” zoom to jump anywhere.
+      </span>
+      <button
+        class="sync-waveform-toggle"
+        type="button"
+        onClick={onToggleWaveform}
+      >
+        {waveformOpen ? "▾ Waveform" : "▸ Waveform"}
+      </button>
     </div>
   );
 }

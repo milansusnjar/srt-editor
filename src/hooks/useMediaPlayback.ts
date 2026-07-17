@@ -427,6 +427,32 @@ export function useMediaPlayback() {
     }, canceledActivePrep ? FFMPEG_TERMINATE_SETTLE_MS : 0);
   };
 
+  const clearVideo = () => {
+    videoLoadIdRef.current += 1;
+    videoPrepAbortRef.current?.abort();
+    cancelActiveVideoPrep();
+    stopCurrentMedia();
+    setVideoUrl((currentVideoUrl) => {
+      if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
+      return null;
+    });
+    setAudioUrl((currentAudioUrl) => {
+      if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
+      return null;
+    });
+    setPlaybackMode("video");
+    setSourceFile(null);
+    setVideoName("");
+    setVideoPrepared(false);
+    setAudioPrepStage("none");
+    setVideoLoadPhase("idle");
+    setVideoPrepProgress(0);
+    setVideoPrepMessage("");
+    setCurrentMs(0);
+    setDurationMs(0);
+    setVideoError("");
+  };
+
   const syncCurrentTime = () => {
     if (playbackMode === "dual") {
       syncAudioToVideo();
@@ -540,6 +566,7 @@ export function useMediaPlayback() {
     hasVisibleVideo,
     getMedia,
     loadVideoFile,
+    clearVideo,
     togglePlayback,
     seekBy,
     seekToMs,

@@ -1,7 +1,73 @@
 import { useState } from "preact/hooks";
-import { RefObject } from "preact";
+import { JSX, RefObject } from "preact";
 import { Subtitle } from "../../types";
 import type { AudioPrepStage, PlaybackMode } from "../../utils/videoPrepTypes";
+
+type FormatTag = "b" | "i" | "u";
+
+interface FormatFrame {
+  tag: FormatTag | null;
+  children: (string | JSX.Element)[];
+}
+
+const FORMAT_TAG_RE = /<\/?(b|i|u|font)(?:\s[^>]*)?\s*>|\{(\/)?\s*(b|i|u)\s*\}/gi;
+
+function wrapFormatFrame(frame: FormatFrame, key: string): JSX.Element {
+  if (frame.tag === "b") return <strong key={key}>{frame.children}</strong>;
+  if (frame.tag === "u") return <u key={key}>{frame.children}</u>;
+  return <em key={key}>{frame.children}</em>;
+}
+
+/**
+ * Renders <b>/<i>/<u> and {b}/{i}/{u} as real formatting; <font> tags are
+ * dropped (no color for now). A tag left unclosed on one line of a cue keeps
+ * applying to the following lines, matching how real subtitle renderers treat
+ * a multi-line cue as one formatting scope.
+ */
+function renderSubtitleCue(lines: string[], keyPrefix: string): (string | JSX.Element)[][] {
+  let carry: FormatTag[] = [];
+  let frameKey = 0;
+
+  return lines.map((text) => {
+    const root: FormatFrame = { tag: null, children: [] };
+    const stack: FormatFrame[] = [root, ...carry.map((tag) => ({ tag, children: [] as (string | JSX.Element)[] }))];
+    let lastIndex = 0;
+
+    FORMAT_TAG_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = FORMAT_TAG_RE.exec(text))) {
+      const before = text.slice(lastIndex, match.index);
+      if (before) stack[stack.length - 1].children.push(before);
+      lastIndex = FORMAT_TAG_RE.lastIndex;
+
+      const tagName = (match[1] || match[3] || "").toLowerCase();
+      if (tagName === "font") continue;
+
+      const isClose = match[0].startsWith("</") || Boolean(match[2]);
+      if (isClose) {
+        const openIndex = stack.map((f) => f.tag).lastIndexOf(tagName as FormatTag);
+        if (openIndex > 0) {
+          while (stack.length > openIndex) {
+            const frame = stack.pop()!;
+            stack[stack.length - 1].children.push(wrapFormatFrame(frame, `${keyPrefix}-${frameKey++}`));
+          }
+        }
+      } else {
+        stack.push({ tag: tagName as FormatTag, children: [] });
+      }
+    }
+
+    const rest = text.slice(lastIndex);
+    if (rest) stack[stack.length - 1].children.push(rest);
+
+    carry = stack.slice(1).map((f) => f.tag as FormatTag);
+    while (stack.length > 1) {
+      const frame = stack.pop()!;
+      stack[stack.length - 1].children.push(wrapFormatFrame(frame, `${keyPrefix}-${frameKey++}`));
+    }
+    return root.children;
+  });
+}
 
 interface MediaStageProps {
   videoRef: RefObject<HTMLVideoElement>;
@@ -10,7 +76,6 @@ interface MediaStageProps {
   videoUrl: string | null;
   audioUrl: string | null;
   playbackMode: PlaybackMode;
-  videoName: string;
   videoPrepared: boolean;
   audioPrepStage: AudioPrepStage;
   fullAudioBusy: boolean;
@@ -37,7 +102,6 @@ export function MediaStage({
   videoUrl,
   audioUrl,
   playbackMode,
-  videoName,
   videoPrepared,
   audioPrepStage,
   fullAudioBusy,
@@ -162,14 +226,11 @@ export function MediaStage({
           )}
           {activeSubtitle && (
             <div class="sync-video-subtitle">
-              {activeSubtitle.lines.map((line, index) => (
-                <span key={`${index}-${line}`}>{line}</span>
+              {renderSubtitleCue(activeSubtitle.lines, `${activeSubtitle.index}`).map((children, index) => (
+                <span key={index}>{children}</span>
               ))}
             </div>
           )}
-          <span class="sync-file-chip" title={videoName}>
-            {videoName}
-          </span>
           {videoPrepared && (
             <span
               class={`sync-prepared-chip${fullAudioBusy ? " is-progress" : ""}`}
@@ -189,7 +250,7 @@ export function MediaStage({
           )}
           {hasVisibleVideo && (
             <button
-              class="sync-replace-video sync-enlarge-video"
+              class="sync-video-btn"
               type="button"
               title={enlarged ? "Back to the small player (Esc)" : "Enlarge the player"}
               onClick={(e) => {
@@ -197,19 +258,9 @@ export function MediaStage({
                 onToggleEnlarged();
               }}
             >
-              {enlarged ? "Shrink" : "Enlarge"}
+              {enlarged ? "⤡ Shrink · Esc" : "⤢ Enlarge"}
             </button>
           )}
-          <button
-            class="sync-replace-video"
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              videoInputRef.current?.click();
-            }}
-          >
-            Replace Video
-          </button>
         </>
       ) : (
         <div class="sync-empty-stage">

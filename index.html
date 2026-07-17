@@ -294,6 +294,91 @@
       gap: 8px;
     }
 
+    .sync-body {
+      display: grid;
+      grid-template-columns: 1fr 348px;
+      transition: grid-template-columns 0.25s ease;
+      min-height: 0;
+    }
+
+    .sync-body.rail-closed {
+      grid-template-columns: 1fr 0px;
+    }
+
+    .sync-main {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .sync-video-row {
+      flex: none;
+      display: flex;
+      justify-content: center;
+    }
+
+    .sync-rail {
+      border-left: 1px solid #f0f0f2;
+      background: #fdfdfe;
+      overflow-y: auto;
+      overflow-x: hidden;
+      min-width: 0;
+    }
+
+    .sync-rail-inner {
+      width: 348px;
+      box-sizing: border-box;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sync-rail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .sync-rail-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #48484d;
+      text-transform: uppercase;
+    }
+
+    .sync-rail-hide {
+      padding: 4px 10px;
+      font-size: 12px;
+      border: 1px solid #e6e6e9;
+      border-radius: 6px;
+      background: #fff;
+      color: #3a3a3e;
+      cursor: pointer;
+    }
+
+    .sync-rail-edge-tab {
+      position: fixed;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      writing-mode: vertical-rl;
+      padding: 10px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #2f6feb;
+      background: #fff;
+      border: 1px solid #e6e6e9;
+      border-right: none;
+      border-radius: 8px 0 0 8px;
+      box-shadow: -4px 0 14px rgba(20, 20, 30, 0.08);
+      cursor: pointer;
+      z-index: 5;
+    }
+
     .sync-file-bar {
       display: flex;
       align-items: center;
@@ -323,6 +408,66 @@
       min-width: 0;
     }
 
+    .sync-video-pill {
+      position: relative;
+      max-width: 260px;
+      cursor: default;
+    }
+
+    .sync-video-pill .file-name {
+      max-width: 220px;
+    }
+
+    .sync-video-pill .file-icon {
+      flex: none;
+      font-size: 13px;
+      line-height: 1;
+    }
+
+    .file-menu-trigger {
+      flex: none;
+      padding: 0 2px;
+      border: none;
+      background: none;
+      color: #86868b;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .sync-file-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 140px;
+      display: flex;
+      flex-direction: column;
+      padding: 4px;
+      border: 1px solid #e5e5ea;
+      border-radius: 8px;
+      background: #ffffff;
+      box-shadow: 0 12px 32px rgba(20, 20, 30, 0.14);
+      z-index: 10;
+    }
+
+    .sync-file-menu button {
+      padding: 7px 10px;
+      border: none;
+      border-radius: 5px;
+      background: none;
+      text-align: left;
+      font-size: 13px;
+      color: #1d1d1f;
+      cursor: pointer;
+    }
+
+    .sync-file-menu button:hover {
+      background: #f2f2f7;
+    }
+
+    .sync-file-menu button.is-destructive {
+      color: #b3261e;
+    }
+
     .sync-file-load {
       padding: 8px 14px;
       font-size: 13px;
@@ -339,19 +484,6 @@
       font-size: 13px;
     }
 
-    .sync-top-row {
-      display: grid;
-      grid-template-columns: minmax(0, 560px) minmax(320px, 1fr);
-      gap: 12px;
-      align-items: stretch;
-    }
-
-    body.sync-page .sync-top-row {
-      flex: none;
-      min-height: 0;
-      overflow: hidden;
-    }
-
     .sync-video-stage {
       position: relative;
       width: min(100%, 720px);
@@ -366,9 +498,12 @@
     }
 
     body.sync-page .sync-video-stage {
-      width: 100%;
-      aspect-ratio: auto;
-      height: 220px;
+      width: auto;
+      aspect-ratio: 16 / 9;
+      height: 300px;
+      max-width: 100%;
+      /* let long subtitle lines spill past the player edges and stay legible */
+      overflow: visible;
     }
 
     .sync-video-stage:not(.has-video):hover,
@@ -446,7 +581,7 @@
     .sync-prepared-chip {
       position: absolute;
       top: 10px;
-      right: 126px;
+      right: 100px;
       padding: 6px 10px;
       border-radius: 6px;
       background: rgba(37, 101, 174, 0.82);
@@ -535,6 +670,8 @@
       min-height: 0;
       background: #000000;
       object-fit: contain;
+      /* keep the corners rounded now that the stage no longer clips */
+      border-radius: inherit;
     }
 
     .sync-empty-stage {
@@ -574,41 +711,20 @@
       padding: 8px 12px;
     }
 
-    .sync-file-chip {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      max-width: calc(100% - 180px);
-      padding: 6px 10px;
-      border-radius: 6px;
-      background: rgba(29, 29, 31, 0.72);
-      color: #ffffff;
-      font-size: 12px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      backdrop-filter: blur(8px);
-    }
-
-    .sync-replace-video {
+    .sync-video-btn {
       position: absolute;
       top: 10px;
       right: 10px;
       padding: 6px 10px;
       border-radius: 6px;
-      background: rgba(29, 29, 31, 0.72);
+      background: rgba(255, 255, 255, 0.12);
       color: #ffffff;
-      font-size: 12px;
+      font-size: 11px;
       backdrop-filter: blur(8px);
     }
 
-    .sync-replace-video:hover {
-      background: rgba(29, 29, 31, 0.88);
-    }
-
-    .sync-enlarge-video {
-      top: 46px;
-      right: 10px;
+    .sync-video-btn:hover {
+      background: rgba(255, 255, 255, 0.2);
     }
 
     .sync-video-backdrop {
@@ -651,7 +767,8 @@
       position: absolute;
       left: 50%;
       bottom: 54px;
-      width: min(86%, 920px);
+      width: max-content;
+      max-width: 96vw;
       transform: translateX(-50%);
       pointer-events: none;
       display: flex;
@@ -663,6 +780,7 @@
       font-weight: 700;
       line-height: 1.22;
       text-align: center;
+      overflow-wrap: break-word;
       text-shadow:
         0 2px 2px rgba(0, 0, 0, 0.95),
         0 -1px 2px rgba(0, 0, 0, 0.9),
@@ -671,9 +789,11 @@
     }
 
     .sync-video-subtitle span {
-      padding: 0 6px;
-      background: rgba(0, 0, 0, 0.18);
-      border-radius: 3px;
+      padding: 2px 10px;
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: 4px;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
     }
 
     .sync-subtitle-grid {
@@ -870,6 +990,68 @@
       background: #e5e5ea;
     }
 
+    .sync-stats-anchor {
+      position: relative;
+      margin-left: auto;
+    }
+
+    .sync-stats-chip {
+      background: #ffffff;
+      color: #2f6feb;
+      border-color: #e5e5ea;
+      font-weight: 700;
+    }
+
+    .sync-stats-chip:hover {
+      background: #f1f4fd;
+    }
+
+    .sync-stats-popover {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 240px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border: 1px solid #e5e5ea;
+      border-radius: 10px;
+      background: #ffffff;
+      box-shadow: 0 12px 32px rgba(20, 20, 30, 0.14);
+      z-index: 10;
+    }
+
+    .sync-stats-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: #48484d;
+    }
+
+    .sync-stats-row b {
+      color: #1d1d1f;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    .sync-stats-row button {
+      border: none;
+      background: none;
+      padding: 0;
+      font-size: 12.5px;
+      color: #48484d;
+      cursor: pointer;
+    }
+
+    .sync-stats-row button:hover {
+      color: #2f6feb;
+    }
+
+    .sync-stats-row button:hover b {
+      color: #2f6feb;
+    }
+
     .sync-grid-table-wrap {
       max-height: clamp(180px, 20vh, 340px);
       overflow: auto;
@@ -1027,7 +1209,7 @@
       justify-content: center;
       width: 22px;
       min-width: 0;
-      height: 50%;
+      height: 100%;
       padding: 0;
       border: 1px solid #c7c7cc;
       border-radius: 0;
@@ -1263,6 +1445,10 @@
       overflow: hidden;
     }
 
+    body.sync-page .sync-waveform {
+      flex: none;
+    }
+
     .sync-waveform-canvas {
       display: block;
       cursor: crosshair;
@@ -1311,6 +1497,10 @@
       width: 100%;
     }
 
+    body.sync-page .sync-transport {
+      flex: none;
+    }
+
     .sync-transport > button {
       min-width: 92px;
       padding: 9px 18px;
@@ -1338,6 +1528,22 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .sync-waveform-toggle {
+      flex: none;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid #e5e5ea;
+      border-radius: 6px;
+      background: #fbfbfd;
+      color: #515154;
+    }
+
+    .sync-waveform-toggle:hover {
+      background: #f2f2f7;
     }
 
     .sync-transport-adjusters {
@@ -1439,25 +1645,6 @@
 
     .sync-controls {
       align-items: stretch;
-    }
-
-    .sync-side-panels {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-width: 0;
-    }
-
-    body.sync-page .sync-side-panels {
-      height: 220px;
-      min-height: 0;
-      overflow: auto;
-      padding-right: 2px;
-    }
-
-    /* rail children keep natural height; the rail itself scrolls */
-    body.sync-page .sync-side-panels > * {
-      flex-shrink: 0;
     }
 
     .sync-shortcuts-sheet {
@@ -1771,6 +1958,17 @@
     .sync-debug-open:hover {
       background: #f2f2f7;
       color: #3a3a3c;
+    }
+
+    .sync-rail-toggle-active {
+      background: #f1f4fd;
+      color: #2f6feb;
+      border-color: #d7e2fb;
+    }
+
+    .sync-rail-toggle-active:hover {
+      background: #e6edfc;
+      color: #2f6feb;
     }
 
     .sync-error {
@@ -2176,8 +2374,13 @@
         grid-template-areas: "video offset" "fps fps";
       }
 
-      .sync-top-row {
+      .sync-body {
         grid-template-columns: 1fr;
+      }
+
+      .sync-rail {
+        border-left: none;
+        border-top: 1px solid #f0f0f2;
       }
 
       .sync-selected-main {
