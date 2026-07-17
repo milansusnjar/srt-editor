@@ -26,7 +26,7 @@ export function FpsPanel({
   onResetScale,
 }: FpsPanelProps) {
   return (
-    <details class="sync-panel sync-controls" open>
+    <details class="sync-panel sync-controls">
       <summary>FPS</summary>
       <div class="sync-panel-body sync-fps-box">
         <label class="sync-fps-input">

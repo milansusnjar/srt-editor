@@ -25,7 +25,7 @@
     }
 
     body.sync-page .app-header {
-      margin-bottom: 10px;
+      margin-bottom: 6px;
     }
 
     body.sync-page #app {
@@ -291,43 +291,52 @@
       flex: 1;
       min-height: 0;
       overflow: hidden;
+      gap: 8px;
     }
 
-    .sync-subtitle-bar {
-      border: 2px dashed #d1d1d6;
-      border-radius: 10px;
-      padding: 7px;
-      background: #f9f9fb;
-      cursor: pointer;
-      transition: all 0.2s;
+    .sync-file-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 32px;
     }
 
-    .sync-subtitle-bar:hover,
-    .sync-subtitle-bar.dragover {
-      border-color: #2565AE;
-      background: #eef3fa;
-    }
-
-    .sync-subtitle-file {
-      margin-bottom: 0;
-      box-shadow: none;
-    }
-
-    .sync-subtitle-empty {
-      text-align: center;
-      padding: 8px;
-    }
-
-    .sync-subtitle-empty p {
-      color: #6e6e73;
+    .sync-file-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      max-width: 480px;
+      padding: 5px 10px 5px 6px;
+      border: 1px solid #e5e5ea;
+      border-radius: 8px;
+      background: #fbfbfd;
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 500;
+      color: #3a3a3c;
     }
 
-    .sync-subtitle-empty .hint {
-      margin-top: 6px;
-      color: #aeaeb2;
-      font-size: 12px;
+    .sync-file-pill .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .sync-file-load {
+      padding: 8px 14px;
+      font-size: 13px;
+    }
+
+    .sync-file-bar-actions {
+      display: flex;
+      gap: 8px;
+      margin-left: auto;
+    }
+
+    .sync-file-bar-actions .btn-secondary {
+      padding: 8px 16px;
+      font-size: 13px;
     }
 
     .sync-top-row {
@@ -359,7 +368,7 @@
     body.sync-page .sync-video-stage {
       width: 100%;
       aspect-ratio: auto;
-      height: 260px;
+      height: 220px;
     }
 
     .sync-video-stage:not(.has-video):hover,
@@ -785,6 +794,57 @@
       color: inherit;
     }
 
+    .sync-grid-info-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px 10px 6px;
+      border-bottom: 1px solid #e5e5ea;
+      background: #ffffff;
+    }
+
+    .sync-info-chip {
+      padding: 2px 8px;
+      border: 1px solid #e5e5ea;
+      border-radius: 999px;
+      background: #fbfbfd;
+      color: #515154;
+      font-size: 11px;
+      font-weight: 550;
+      white-space: nowrap;
+    }
+
+    .sync-info-chip b {
+      color: #1d1d1f;
+    }
+
+    .sync-info-chip:hover:not(:disabled) {
+      background: #f2f2f7;
+    }
+
+    .sync-info-chip:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .sync-info-chip-cycle.active {
+      background: #2565AE;
+      border-color: #2565AE;
+      color: #ffffff;
+    }
+
+    .sync-info-chip-cycle.active b {
+      color: #ffffff;
+    }
+
+    .sync-info-chip-divider {
+      width: 1px;
+      height: 16px;
+      margin: 0 4px;
+      background: #e5e5ea;
+    }
+
     .sync-grid-table-wrap {
       max-height: clamp(180px, 20vh, 340px);
       overflow: auto;
@@ -1107,20 +1167,34 @@
       text-align: center;
     }
 
-    .sync-autosync-explain {
-      margin: 0 0 10px;
-      font-size: 12px;
-      color: #86868b;
+    .sync-autosync {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sync-autosync-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
     }
 
     .sync-autosync-run {
-      width: 100%;
+      flex: 0 0 auto;
+      padding: 8px 16px;
+      font-size: 13px;
+      white-space: nowrap;
     }
 
     .sync-autosync-status {
-      margin: 8px 0 0;
+      margin: 0;
       font-size: 12px;
       color: #86868b;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .sync-autosync-error {
@@ -1128,8 +1202,8 @@
     }
 
     .sync-autosync-result {
-      margin-top: 10px;
-      padding: 8px 10px;
+      margin: 0;
+      padding: 6px 10px;
       border-radius: 6px;
       font-size: 13px;
       background: #f0fdf4;
@@ -1350,7 +1424,7 @@
     }
 
     body.sync-page .sync-side-panels {
-      height: 260px;
+      height: 220px;
       min-height: 0;
       overflow: auto;
       padding-right: 2px;
@@ -1618,16 +1692,6 @@
 
     .sync-two-point-actions .btn-secondary {
       width: 100%;
-    }
-
-    .sync-actions {
-      display: flex;
-      gap: 8px;
-    }
-
-    .sync-side-panels .sync-actions .btn-secondary {
-      flex: 1;
-      padding: 9px 12px;
     }
 
     .sync-debug-open {

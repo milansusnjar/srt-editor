@@ -4,6 +4,8 @@ import { AudioAnalysis } from "../../utils/audioAnalysis";
 import { getTransformScale, TimingTransform, transformTimestamp } from "../../utils/timing";
 import type { AnalysisStatus } from "../../hooks/useAudioAnalysis";
 
+const WAVEFORM_HEIGHT = 84;
+
 const ZOOM_OPTIONS = [
   { label: "10s", spanMs: 10_000 },
   { label: "30s", spanMs: 30_000 },
@@ -81,7 +83,7 @@ export function Waveform({
     const canvas = canvasRef.current;
     if (!canvas || !analysis || width <= 0) return;
 
-    const height = 96;
+    const height = WAVEFORM_HEIGHT;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -171,7 +173,7 @@ export function Waveform({
           <canvas
             ref={canvasRef}
             class="sync-waveform-canvas"
-            style={{ width: "100%", height: "96px" }}
+            style={{ width: "100%", height: `${WAVEFORM_HEIGHT}px` }}
             onClick={handleCanvasClick}
           />
           <div class="sync-waveform-zoom">

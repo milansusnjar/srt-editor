@@ -1,5 +1,6 @@
 import { Subtitle } from "../../types";
 import { formatTimestamp, parseTimestamp } from "../../srt";
+import { CPS_THRESHOLDS, SHORT_DURATION_THRESHOLDS, SubtitleInfo } from "../../utils/subInfo";
 import { subtitleChars, subtitleCps } from "../../utils/subtitleEdit";
 import { TimingTransform, transformTimestamp } from "../../utils/timing";
 
@@ -24,8 +25,12 @@ interface SubtitleGridProps {
   activeSubtitleIndex: number;
   selectedSubtitleIndexes: Set<number>;
   selectedCount: number;
+  subtitleInfo: SubtitleInfo;
   activeCpsThreshold: number | null;
   activeDurationThreshold: number | null;
+  onFocusRow: (index: number) => void;
+  onCycleCpsThreshold: (threshold: number) => void;
+  onCycleDurationThreshold: (threshold: number) => void;
   shortcutLabels: { merge: string; split: string; balance: string };
   undoLabel: string;
   canUndo: boolean;
@@ -48,8 +53,12 @@ export function SubtitleGrid({
   activeSubtitleIndex,
   selectedSubtitleIndexes,
   selectedCount,
+  subtitleInfo,
   activeCpsThreshold,
   activeDurationThreshold,
+  onFocusRow,
+  onCycleCpsThreshold,
+  onCycleDurationThreshold,
   shortcutLabels,
   undoLabel,
   canUndo,
@@ -97,6 +106,76 @@ export function SubtitleGrid({
             {undoLabel}
           </button>
         </div>
+      </div>
+      <div class="sync-grid-info-bar">
+        <button
+          type="button"
+          class="sync-info-chip"
+          disabled={subtitleInfo.maxCps.line <= 0}
+          title={`Highest CPS is on line ${subtitleInfo.maxCps.line}`}
+          onClick={() => onFocusRow(subtitleInfo.maxCps.line - 1)}
+        >
+          Max CPS <b>{Math.round(subtitleInfo.maxCps.value)}</b>
+        </button>
+        <button
+          type="button"
+          class="sync-info-chip"
+          disabled={subtitleInfo.maxLineLength.line <= 0}
+          title={`Longest line is line ${subtitleInfo.maxLineLength.line}`}
+          onClick={() => onFocusRow(subtitleInfo.maxLineLength.line - 1)}
+        >
+          Max line <b>{subtitleInfo.maxLineLength.value}</b>
+        </button>
+        <button
+          type="button"
+          class="sync-info-chip"
+          disabled={subtitleInfo.minDuration.line <= 0}
+          title={`Shortest subtitle is line ${subtitleInfo.minDuration.line}`}
+          onClick={() => onFocusRow(subtitleInfo.minDuration.line - 1)}
+        >
+          Min dur <b>{subtitleInfo.minDuration.value.toFixed(2)}s</b>
+        </button>
+        {subtitleInfo.moreThanTwoLines.value > 0 && (
+          <button
+            type="button"
+            class="sync-info-chip"
+            title={`First subtitle with more than 2 lines is line ${subtitleInfo.moreThanTwoLines.line}`}
+            onClick={() => onFocusRow(subtitleInfo.moreThanTwoLines.line - 1)}
+          >
+            &gt;2 lines <b>{subtitleInfo.moreThanTwoLines.value}</b>
+          </button>
+        )}
+        <span class="sync-info-chip-divider" />
+        {CPS_THRESHOLDS.map((threshold) => {
+          const count = subtitleInfo.cpsDistribution[threshold];
+          if (count <= 0) return null;
+          return (
+            <button
+              key={`chip-cps-${threshold}`}
+              type="button"
+              class={`sync-info-chip sync-info-chip-cycle${activeCpsThreshold === threshold ? " active" : ""}`}
+              title="Click repeatedly to cycle through matching lines"
+              onClick={() => onCycleCpsThreshold(threshold)}
+            >
+              &gt;{threshold} CPS <b>{count}</b>
+            </button>
+          );
+        })}
+        {SHORT_DURATION_THRESHOLDS.map((threshold) => {
+          const count = subtitleInfo.shortDuration[threshold];
+          if (count <= 0) return null;
+          return (
+            <button
+              key={`chip-dur-${threshold}`}
+              type="button"
+              class={`sync-info-chip sync-info-chip-cycle${activeDurationThreshold === threshold ? " active" : ""}`}
+              title="Click repeatedly to cycle through matching lines"
+              onClick={() => onCycleDurationThreshold(threshold)}
+            >
+              &lt;{threshold}ms <b>{count}</b>
+            </button>
+          );
+        })}
       </div>
       <div class="sync-grid-table-wrap">
         <table class="sync-grid-table">

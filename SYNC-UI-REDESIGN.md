@@ -109,8 +109,10 @@ Fixed-viewport app frame (`100vh`, CSS grid, no body scroll):
    the grid taking remaining height (~9 rows at 1440×900), zoom buttons
    overlaid on the waveform, debug log → modal (full history, 4000-line cap),
    scrub slider removed.
-2. **Phase 2:** header file chips replace the persistent drop zones; Info
-   panel dissolves into grid-header chips; FPS collapsed by default; compact
-   Auto Sync.
+2. **Phase 2** — ✅ done: file bar with the .srt chip (encoding tag, remove)
+   + Download + Debug Log replaces the rail drop zone; .srt/video files can
+   be dropped anywhere on the workspace; Info panel dissolved into grid-header
+   chips; FPS collapsed by default; Auto Sync compacted to one row with the
+   result inline; video stage down to 220px.
 3. **Phase 3 (polish):** video size toggle/overlay, waveform height bump +
    drag-to-scrub, keyboard-shortcut cheat-sheet popover.

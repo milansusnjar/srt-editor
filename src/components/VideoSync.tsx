@@ -34,7 +34,6 @@ import { Transport } from "./sync/Transport";
 import { Waveform } from "./sync/Waveform";
 import { SyncPointsPanel, SyncMode, SyncPoint } from "./sync/SyncPointsPanel";
 import { FpsPanel, FPS_23976 } from "./sync/FpsPanel";
-import { InfoPanel } from "./sync/InfoPanel";
 import { AutoSyncPanel, AutoSyncStatus } from "./sync/AutoSyncPanel";
 
 function formatOffset(ms: number): string {
@@ -118,7 +117,6 @@ export function VideoSync() {
   const [syncPointA, setSyncPointA] = useState<SyncPoint>({ line: 1, videoMs: null });
   const [syncPointB, setSyncPointB] = useState<SyncPoint>({ line: 1, videoMs: null });
   const [subtitleError, setSubtitleError] = useState("");
-  const [subtitleDragover, setSubtitleDragover] = useState(false);
   const [selectedSubtitleIndexes, setSelectedSubtitleIndexes] = useState<Set<number>>(new Set());
   const [lastSelectedSubtitleIndex, setLastSelectedSubtitleIndex] = useState<number | null>(null);
   const [undoSubtitles, setUndoSubtitles] = useState<Subtitle[] | null>(null);
@@ -633,6 +631,29 @@ export function VideoSync() {
     return () => document.removeEventListener("keydown", listener);
   }, []);
 
+  const clearSubtitleFile = () => {
+    setSubtitleFile(null);
+    setSelectedSubtitleIndexes(new Set());
+    setLastSelectedSubtitleIndex(null);
+    setUndoSubtitles(null);
+    setOffsetMs(0);
+    setCustomScale(null);
+    setSyncPointA({ line: 1, videoMs: null });
+    setSyncPointB({ line: 1, videoMs: null });
+  };
+
+  const handleWorkspaceDrop = (event: DragEvent) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    const file = event.dataTransfer?.files[0];
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith(".srt")) {
+      loadSubtitleFile(file);
+    } else {
+      loadVideoFile(file);
+    }
+  };
+
   const runAutoSync = async () => {
     if (!audioAnalysis.analysis || !subtitleFile) return;
     setAutoSyncStatus("running");
@@ -733,8 +754,12 @@ export function VideoSync() {
       activeSubtitleIndex={activeSubtitleIndex}
       selectedSubtitleIndexes={selectedSubtitleIndexes}
       selectedCount={selectedIndexes.length}
+      subtitleInfo={subtitleInfo}
       activeCpsThreshold={activeCpsThreshold}
       activeDurationThreshold={activeDurationThreshold}
+      onFocusRow={focusSubtitleRow}
+      onCycleCpsThreshold={cycleCpsThreshold}
+      onCycleDurationThreshold={cycleDurationThreshold}
       shortcutLabels={shortcutLabels}
       undoLabel={undoLabel}
       canUndo={Boolean(undoSubtitles)}
@@ -755,7 +780,66 @@ export function VideoSync() {
   );
 
   return (
-    <section class="sync-workspace">
+    <section
+      class="sync-workspace"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleWorkspaceDrop}
+    >
+      <div class="sync-file-bar">
+        {subtitleFile ? (
+          <div class="sync-file-pill" title={subtitleFile.name}>
+            <button
+              class="file-action-btn"
+              title="Remove subtitle"
+              onClick={clearSubtitleFile}
+            >
+              <CloseIcon />
+            </button>
+            <span class="file-name">{subtitleFile.name}</span>
+            <span class={`encoding-tag ${encodingClass(subtitleFile.encoding)}`}>
+              {encodingLabel(subtitleFile.encoding)}
+            </span>
+          </div>
+        ) : (
+          <button
+            class="btn-secondary sync-file-load"
+            type="button"
+            onClick={() => subtitleInputRef.current?.click()}
+          >
+            Load .srt — or drop it anywhere
+          </button>
+        )}
+        <input
+          ref={subtitleInputRef}
+          type="file"
+          accept=".srt"
+          style={{ display: "none" }}
+          onChange={() => {
+            const file = subtitleInputRef.current?.files?.[0];
+            if (file) loadSubtitleFile(file);
+            if (subtitleInputRef.current) subtitleInputRef.current.value = "";
+          }}
+        />
+        <div class="sync-file-bar-actions">
+          <button
+            class="btn-secondary"
+            type="button"
+            disabled={!canDownload}
+            onClick={downloadSyncedSubtitle}
+          >
+            Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
+          </button>
+          <button
+            class="sync-debug-open"
+            type="button"
+            title="Show processing debug log"
+            onClick={() => setShowDebugLog(true)}
+          >
+            Debug Log
+          </button>
+        </div>
+      </div>
+
       <div class="sync-top-row">
         <MediaStage
           videoRef={videoRef}
@@ -783,80 +867,6 @@ export function VideoSync() {
         />
 
         <aside class="sync-side-panels">
-          <div
-            class={`sync-subtitle-bar${subtitleDragover ? " dragover" : ""}`}
-            onClick={() => subtitleInputRef.current?.click()}
-            onDragOver={(e) => { e.preventDefault(); setSubtitleDragover(true); }}
-            onDragLeave={() => setSubtitleDragover(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setSubtitleDragover(false);
-              const file = e.dataTransfer?.files[0];
-              if (file) loadSubtitleFile(file);
-            }}
-          >
-            {subtitleFile ? (
-              <div class="file-item sync-subtitle-file">
-                <button
-                  class="file-action-btn"
-                  title="Remove subtitle"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSubtitleFile(null);
-                    setSelectedSubtitleIndexes(new Set());
-                    setLastSelectedSubtitleIndex(null);
-                    setUndoSubtitles(null);
-                    setOffsetMs(0);
-                    setCustomScale(null);
-                    setSyncPointA({ line: 1, videoMs: null });
-                    setSyncPointB({ line: 1, videoMs: null });
-                  }}
-                >
-                  <CloseIcon />
-                </button>
-                <span class="file-name" title={subtitleFile.name}>{subtitleFile.name}</span>
-                <span class={`encoding-tag ${encodingClass(subtitleFile.encoding)}`}>
-                  {encodingLabel(subtitleFile.encoding)}
-                </span>
-              </div>
-            ) : (
-              <div class="sync-subtitle-empty">
-                <p>Drop .srt file here</p>
-                <p class="hint">or click to select</p>
-              </div>
-            )}
-            <input
-              ref={subtitleInputRef}
-              type="file"
-              accept=".srt"
-              style={{ display: "none" }}
-              onChange={() => {
-                const file = subtitleInputRef.current?.files?.[0];
-                if (file) loadSubtitleFile(file);
-                if (subtitleInputRef.current) subtitleInputRef.current.value = "";
-              }}
-            />
-          </div>
-
-          <div class="sync-actions">
-            <button
-              class="btn-secondary"
-              type="button"
-              disabled={!canDownload}
-              onClick={downloadSyncedSubtitle}
-            >
-              Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
-            </button>
-            <button
-              class="sync-debug-open"
-              type="button"
-              title="Show processing debug log"
-              onClick={() => setShowDebugLog(true)}
-            >
-              Debug Log
-            </button>
-          </div>
-
           <AutoSyncPanel
             analysisStatus={audioAnalysis.status}
             analysisProgress={audioAnalysis.progress}
@@ -892,14 +902,6 @@ export function VideoSync() {
             onResetScale={() => setCustomScale(null)}
           />
 
-          <InfoPanel
-            subtitleInfo={subtitleInfo}
-            activeCpsThreshold={activeCpsThreshold}
-            activeDurationThreshold={activeDurationThreshold}
-            onFocusRow={focusSubtitleRow}
-            onCycleCpsThreshold={cycleCpsThreshold}
-            onCycleDurationThreshold={cycleDurationThreshold}
-          />
 
         </aside>
       </div>

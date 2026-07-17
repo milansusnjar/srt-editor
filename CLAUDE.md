@@ -29,11 +29,10 @@ src/
 │       ├── MediaStage.tsx    — Video drop zone, video/audio elements, prep overlays
 │       ├── Waveform.tsx      — Canvas waveform with subtitle cue overlay, zoom, click-to-seek
 │       ├── Transport.tsx     — Play/pause, scrub bar, ±100ms/±1s buttons
-│       ├── SubtitleGrid.tsx  — Editable subtitle table + selected-row editor
-│       ├── AutoSyncPanel.tsx — Auto-sync button, progress, result + confidence
+│       ├── SubtitleGrid.tsx  — Editable subtitle table + stats/threshold chips + selected-row editor
+│       ├── AutoSyncPanel.tsx — Auto-sync button with inline result + confidence
 │       ├── SyncPointsPanel.tsx — Offset / two-point sync controls
-│       ├── FpsPanel.tsx      — FPS presets (FPS_OPTIONS, FPS_23976)
-│       └── InfoPanel.tsx     — Subtitle stats + CPS/duration threshold navigation
+│       └── FpsPanel.tsx      — FPS presets (FPS_OPTIONS, FPS_23976)
 ├── hooks/
 │   ├── usePluginState.ts     — Plugin state + localStorage persistence (+ setAllStates for presets)
 │   ├── usePresets.ts         — Presets (built-ins + user) CRUD + localStorage persistence
