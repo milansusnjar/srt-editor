@@ -20,6 +20,12 @@
     body.sync-page {
       height: 100vh;
       overflow: hidden;
+      padding: 12px 24px 16px;
+      max-width: 1600px;
+    }
+
+    body.sync-page .app-header {
+      margin-bottom: 10px;
     }
 
     body.sync-page #app {
@@ -326,26 +332,13 @@
 
     .sync-top-row {
       display: grid;
-      grid-template-columns: minmax(0, 720px) minmax(300px, 1fr);
+      grid-template-columns: minmax(0, 560px) minmax(320px, 1fr);
       gap: 12px;
-      align-items: start;
+      align-items: stretch;
     }
 
     body.sync-page .sync-top-row {
-      flex: 1;
-      min-height: 0;
-      align-items: stretch;
-      overflow: hidden;
-    }
-
-    .sync-media-column {
-      display: flex;
-      min-width: 0;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    body.sync-page .sync-media-column {
+      flex: none;
       min-height: 0;
       overflow: hidden;
     }
@@ -361,6 +354,12 @@
       background: #f9f9fb;
       overflow: hidden;
       transition: all 0.2s;
+    }
+
+    body.sync-page .sync-video-stage {
+      width: 100%;
+      aspect-ratio: auto;
+      height: 260px;
     }
 
     .sync-video-stage:not(.has-video):hover,
@@ -644,7 +643,6 @@
     }
 
     .sync-subtitle-grid {
-      order: 3;
       border: 1px solid #e5e5ea;
       border-radius: 10px;
       background: #fbfbfd;
@@ -1006,8 +1004,8 @@
     .sync-selected-editor {
       display: grid;
       grid-template-columns: minmax(0, 1fr);
-      gap: 8px;
-      padding: 10px;
+      gap: 6px;
+      padding: 8px 10px;
       border-top: 1px solid #d1d1d6;
       background: #ffffff;
     }
@@ -1086,7 +1084,7 @@
     .sync-selected-text {
       display: block;
       width: 100%;
-      min-height: 68px;
+      min-height: 48px;
       max-height: 18vh;
       resize: vertical;
       padding: 8px 10px;
@@ -1158,6 +1156,7 @@
     }
 
     .sync-waveform {
+      position: relative;
       width: 100%;
       border: 1px solid #e5e5ea;
       border-radius: 8px;
@@ -1170,34 +1169,20 @@
       cursor: crosshair;
     }
 
-    .sync-waveform-controls {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 4px 8px;
-      border-top: 1px solid #e5e5ea;
-      background: #fff;
-    }
-
-    .sync-waveform-label {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #86868b;
-    }
-
     .sync-waveform-zoom {
+      position: absolute;
+      top: 6px;
+      right: 8px;
       display: flex;
       gap: 4px;
     }
 
     .sync-waveform-zoom button {
       padding: 2px 10px;
-      font-size: 12px;
+      font-size: 11px;
       border: 1px solid #d2d2d7;
       border-radius: 6px;
-      background: #fff;
+      background: rgba(255, 255, 255, 0.85);
       color: #515154;
       cursor: pointer;
     }
@@ -1224,7 +1209,7 @@
       align-items: center;
       gap: 6px;
       flex-wrap: nowrap;
-      width: min(100%, 720px);
+      width: 100%;
     }
 
     .sync-transport > button {
@@ -1247,24 +1232,13 @@
       font-weight: 650;
     }
 
-    .sync-transport-scrub {
-      display: flex;
-      min-width: 0;
-      flex: 1 1 auto;
-      justify-content: center;
-      padding: 8px 10px;
-      border: 1px solid #e5e5ea;
-      border-radius: 6px;
-      background: #fbfbfd;
-    }
-
-    .sync-transport-scrub input[type="range"] {
-      width: 100%;
-      accent-color: #2565AE;
-    }
-
-    .sync-transport-scrub input[type="range"]:disabled {
-      opacity: 0.45;
+    .sync-transport-hint {
+      margin-left: auto;
+      color: #aeaeb2;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .sync-transport-adjusters {
@@ -1376,13 +1350,19 @@
     }
 
     body.sync-page .sync-side-panels {
+      height: 260px;
       min-height: 0;
       overflow: auto;
       padding-right: 2px;
     }
 
-    .sync-debug-log pre {
-      max-height: 300px;
+    /* rail children keep natural height; the rail itself scrolls */
+    body.sync-page .sync-side-panels > * {
+      flex-shrink: 0;
+    }
+
+    .sync-debug-modal {
+      max-height: 65vh;
       overflow: auto;
       margin: 0;
       padding: 10px;
@@ -1646,8 +1626,24 @@
     }
 
     .sync-side-panels .sync-actions .btn-secondary {
-      width: 100%;
+      flex: 1;
       padding: 9px 12px;
+    }
+
+    .sync-debug-open {
+      flex: 0 0 auto;
+      padding: 9px 10px;
+      border-radius: 6px;
+      border: 1px solid #e5e5ea;
+      background: #fbfbfd;
+      color: #86868b;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .sync-debug-open:hover {
+      background: #f2f2f7;
+      color: #3a3a3c;
     }
 
     .sync-error {

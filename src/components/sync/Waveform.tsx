@@ -174,20 +174,17 @@ export function Waveform({
             style={{ width: "100%", height: "96px" }}
             onClick={handleCanvasClick}
           />
-          <div class="sync-waveform-controls">
-            <span class="sync-waveform-label">Waveform</span>
-            <div class="sync-waveform-zoom">
-              {ZOOM_OPTIONS.map((option) => (
-                <button
-                  key={option.label}
-                  type="button"
-                  class={spanMsSetting === option.spanMs ? "active" : ""}
-                  onClick={() => setSpanMsSetting(option.spanMs)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+          <div class="sync-waveform-zoom">
+            {ZOOM_OPTIONS.map((option) => (
+              <button
+                key={option.label}
+                type="button"
+                class={spanMsSetting === option.spanMs ? "active" : ""}
+                onClick={() => setSpanMsSetting(option.spanMs)}
+              >
+                {option.label}
+              </button>
+            ))}
           </div>
         </>
       ) : status === "error" ? (

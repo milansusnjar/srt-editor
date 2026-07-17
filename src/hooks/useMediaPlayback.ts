@@ -22,7 +22,7 @@ import type {
 } from "../utils/videoPrepTypes";
 
 const FFMPEG_TERMINATE_SETTLE_MS = 600;
-const MAX_DEBUG_LOG_LINES = 160;
+const MAX_DEBUG_LOG_LINES = 4000;
 const AUDIO_SYNC_DRIFT_TOLERANCE_SECONDS = 0.12;
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {

@@ -27,6 +27,7 @@ import { computeAutoSync, AutoSyncResult } from "../utils/autoSync";
 import { formatError } from "../utils/formatError";
 import { useMediaPlayback } from "../hooks/useMediaPlayback";
 import { useAudioAnalysis } from "../hooks/useAudioAnalysis";
+import { Modal } from "./Modal";
 import { MediaStage } from "./sync/MediaStage";
 import { SubtitleGrid, SubtitleGridEmpty } from "./sync/SubtitleGrid";
 import { Transport } from "./sync/Transport";
@@ -107,6 +108,7 @@ export function VideoSync() {
   const [autoSyncMessage, setAutoSyncMessage] = useState("");
   const [autoSyncResult, setAutoSyncResult] = useState<AutoSyncResult | null>(null);
   const [autoSyncError, setAutoSyncError] = useState("");
+  const [showDebugLog, setShowDebugLog] = useState(false);
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
@@ -755,59 +757,30 @@ export function VideoSync() {
   return (
     <section class="sync-workspace">
       <div class="sync-top-row">
-        <div class="sync-media-column">
-          <MediaStage
-            videoRef={videoRef}
-            audioRef={audioRef}
-            videoInputRef={videoInputRef}
-            videoUrl={videoUrl}
-            audioUrl={audioUrl}
-            playbackMode={playbackMode}
-            videoName={videoName}
-            videoPrepared={videoPrepared}
-            audioPrepStage={audioPrepStage}
-            fullAudioBusy={fullAudioBusy}
-            videoBusy={videoBusy}
-            mediaReady={mediaReady}
-            hasVisibleVideo={hasVisibleVideo}
-            videoPrepProgress={videoPrepProgress}
-            videoPrepMessage={videoPrepMessage}
-            activeSubtitle={activeSubtitle}
-            onLoadVideoFile={loadVideoFile}
-            onTimeUpdate={syncCurrentTime}
-            onLoadedMetadata={handleLoadedMetadata}
-            onPlayingChange={setIsPlaying}
-            onVideoElementError={handleVideoElementError}
-            onAudioElementError={handleAudioElementError}
-          />
-
-          <Waveform
-            analysis={audioAnalysis.analysis}
-            status={audioAnalysis.status}
-            progress={audioAnalysis.progress}
-            error={audioAnalysis.error}
-            currentMs={currentMs}
-            durationMs={durationMs}
-            subtitles={editableSubtitles}
-            timingTransform={timingTransform}
-            activeSubtitleIndex={activeSubtitleIndex}
-            selectedSubtitleIndexes={selectedSubtitleIndexes}
-            onSeekToMs={seekToMs}
-            onSelectSubtitle={focusSubtitleRow}
-          />
-
-          <Transport
-            isPlaying={isPlaying}
-            currentMs={currentMs}
-            durationMs={durationMs}
-            mediaReady={mediaReady}
-            onTogglePlayback={togglePlayback}
-            onSeekBy={seekBy}
-            onSeekToMs={seekToMs}
-          />
-
-          {subtitleGrid}
-        </div>
+        <MediaStage
+          videoRef={videoRef}
+          audioRef={audioRef}
+          videoInputRef={videoInputRef}
+          videoUrl={videoUrl}
+          audioUrl={audioUrl}
+          playbackMode={playbackMode}
+          videoName={videoName}
+          videoPrepared={videoPrepared}
+          audioPrepStage={audioPrepStage}
+          fullAudioBusy={fullAudioBusy}
+          videoBusy={videoBusy}
+          mediaReady={mediaReady}
+          hasVisibleVideo={hasVisibleVideo}
+          videoPrepProgress={videoPrepProgress}
+          videoPrepMessage={videoPrepMessage}
+          activeSubtitle={activeSubtitle}
+          onLoadVideoFile={loadVideoFile}
+          onTimeUpdate={syncCurrentTime}
+          onLoadedMetadata={handleLoadedMetadata}
+          onPlayingChange={setIsPlaying}
+          onVideoElementError={handleVideoElementError}
+          onAudioElementError={handleAudioElementError}
+        />
 
         <aside class="sync-side-panels">
           <div
@@ -874,6 +847,14 @@ export function VideoSync() {
             >
               Download {offsetMs !== 0 || Math.abs(timingScale - 1) > 0.000001 ? formatOffset(offsetMs) : "Edited SRT"}
             </button>
+            <button
+              class="sync-debug-open"
+              type="button"
+              title="Show processing debug log"
+              onClick={() => setShowDebugLog(true)}
+            >
+              Debug Log
+            </button>
           </div>
 
           <AutoSyncPanel
@@ -920,21 +901,43 @@ export function VideoSync() {
             onCycleDurationThreshold={cycleDurationThreshold}
           />
 
-          {debugLog.length > 0 && (
-            <details class="sync-panel sync-debug-log">
-              <summary>DEBUG LOG</summary>
-              <div class="sync-panel-body">
-                <pre>{debugLog.join("\n")}</pre>
-              </div>
-            </details>
-          )}
         </aside>
       </div>
+
+      <Waveform
+        analysis={audioAnalysis.analysis}
+        status={audioAnalysis.status}
+        progress={audioAnalysis.progress}
+        error={audioAnalysis.error}
+        currentMs={currentMs}
+        durationMs={durationMs}
+        subtitles={editableSubtitles}
+        timingTransform={timingTransform}
+        activeSubtitleIndex={activeSubtitleIndex}
+        selectedSubtitleIndexes={selectedSubtitleIndexes}
+        onSeekToMs={seekToMs}
+        onSelectSubtitle={focusSubtitleRow}
+      />
+
+      <Transport
+        isPlaying={isPlaying}
+        currentMs={currentMs}
+        mediaReady={mediaReady}
+        onTogglePlayback={togglePlayback}
+        onSeekBy={seekBy}
+      />
+
+      {subtitleGrid}
 
       {videoError && <p class="sync-error">{videoError}</p>}
 
       {subtitleError && <p class="sync-error">{subtitleError}</p>}
 
+      {showDebugLog && (
+        <Modal title="Debug Log" onClose={() => setShowDebugLog(false)}>
+          <pre class="sync-debug-modal">{debugLog.join("\n") || "No log entries yet."}</pre>
+        </Modal>
+      )}
     </section>
   );
 }
