@@ -20,6 +20,8 @@ interface MediaStageProps {
   videoPrepProgress: number;
   videoPrepMessage: string;
   activeSubtitle: Subtitle | null;
+  enlarged: boolean;
+  onToggleEnlarged: () => void;
   onLoadVideoFile: (file: File) => void;
   onTimeUpdate: () => void;
   onLoadedMetadata: () => void;
@@ -45,6 +47,8 @@ export function MediaStage({
   videoPrepProgress,
   videoPrepMessage,
   activeSubtitle,
+  enlarged,
+  onToggleEnlarged,
   onLoadVideoFile,
   onTimeUpdate,
   onLoadedMetadata,
@@ -56,8 +60,10 @@ export function MediaStage({
   const isEmpty = !videoUrl && !audioUrl && !videoBusy;
 
   return (
+    <>
+    {enlarged && <div class="sync-video-backdrop" onClick={onToggleEnlarged} />}
     <div
-      class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}`}
+      class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}${enlarged ? " is-enlarged" : ""}`}
       role={isEmpty ? "button" : undefined}
       tabIndex={isEmpty ? 0 : undefined}
       onClick={() => {
@@ -181,6 +187,19 @@ export function MediaStage({
                       : "Browser copy"}
             </span>
           )}
+          {hasVisibleVideo && (
+            <button
+              class="sync-replace-video sync-enlarge-video"
+              type="button"
+              title={enlarged ? "Back to the small player (Esc)" : "Enlarge the player"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleEnlarged();
+              }}
+            >
+              {enlarged ? "Shrink" : "Enlarge"}
+            </button>
+          )}
           <button
             class="sync-replace-video"
             type="button"
@@ -210,5 +229,6 @@ export function MediaStage({
         }}
       />
     </div>
+    </>
   );
 }

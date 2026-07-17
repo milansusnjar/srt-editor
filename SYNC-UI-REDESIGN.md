@@ -114,5 +114,8 @@ Fixed-viewport app frame (`100vh`, CSS grid, no body scroll):
    be dropped anywhere on the workspace; Info panel dissolved into grid-header
    chips; FPS collapsed by default; Auto Sync compacted to one row with the
    result inline; video stage down to 220px.
-3. **Phase 3 (polish):** video size toggle/overlay, waveform height bump +
-   drag-to-scrub, keyboard-shortcut cheat-sheet popover.
+3. **Phase 3 (polish)** — ✅ done: Enlarge/Shrink toggle on the video stage
+   (fixed overlay with backdrop, same element so playback never interrupts,
+   Esc closes); waveform back to 96px with drag-to-scrub (window frozen
+   during the drag so the view doesn't slide under the cursor); keyboard
+   cheat-sheet modal behind a Shortcuts button and the `?` key.

@@ -22,7 +22,7 @@ import {
   subtitleCps,
   subtitlesEqual,
 } from "../utils/subtitleEdit";
-import { formatShortcut, isEditableTarget, isInteractiveTarget, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
+import { formatShortcut, isEditableTarget, isInteractiveTarget, isMacPlatform, matchesShortcut, ShortcutBinding } from "../utils/shortcuts";
 import { computeAutoSync, AutoSyncResult } from "../utils/autoSync";
 import { formatError } from "../utils/formatError";
 import { useMediaPlayback } from "../hooks/useMediaPlayback";
@@ -49,6 +49,7 @@ function syncedDownloadName(name: string): string {
 }
 
 const SHORTCUTS = {
+  showShortcuts: { id: "showShortcuts", key: "?", shift: true },
   mergeSelected: { id: "mergeSelected", key: "k", primary: true },
   splitSelected: { id: "splitSelected", key: "k", primary: true, shift: true },
   smartBalance: { id: "smartBalance", key: "e", primary: true },
@@ -108,6 +109,8 @@ export function VideoSync() {
   const [autoSyncResult, setAutoSyncResult] = useState<AutoSyncResult | null>(null);
   const [autoSyncError, setAutoSyncError] = useState("");
   const [showDebugLog, setShowDebugLog] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [videoEnlarged, setVideoEnlarged] = useState(false);
   const [subtitleFile, setSubtitleFile] = useState<SrtFile | null>(null);
   const [offsetMs, setOffsetMs] = useState(0);
   const [subtitleFps, setSubtitleFps] = useState(FPS_23976);
@@ -575,6 +578,14 @@ export function VideoSync() {
 
   const handleShortcut = (event: KeyboardEvent) => {
     if (isEditableTarget(event.target)) return;
+    if (event.key === "Escape" && videoEnlarged) {
+      setVideoEnlarged(false);
+      return;
+    }
+    if (matchesShortcut(event, SHORTCUTS.showShortcuts)) {
+      event.preventDefault();
+      setShowShortcuts((prev) => !prev);
+    }
     if (matchesShortcut(event, SHORTCUTS.mergeSelected)) {
       event.preventDefault();
       mergeSelectedSubtitles();
@@ -832,6 +843,14 @@ export function VideoSync() {
           <button
             class="sync-debug-open"
             type="button"
+            title="Keyboard shortcuts (?)"
+            onClick={() => setShowShortcuts(true)}
+          >
+            Shortcuts
+          </button>
+          <button
+            class="sync-debug-open"
+            type="button"
             title="Show processing debug log"
             onClick={() => setShowDebugLog(true)}
           >
@@ -858,6 +877,8 @@ export function VideoSync() {
           videoPrepProgress={videoPrepProgress}
           videoPrepMessage={videoPrepMessage}
           activeSubtitle={activeSubtitle}
+          enlarged={videoEnlarged}
+          onToggleEnlarged={() => setVideoEnlarged((prev) => !prev)}
           onLoadVideoFile={loadVideoFile}
           onTimeUpdate={syncCurrentTime}
           onLoadedMetadata={handleLoadedMetadata}
@@ -934,6 +955,46 @@ export function VideoSync() {
       {videoError && <p class="sync-error">{videoError}</p>}
 
       {subtitleError && <p class="sync-error">{subtitleError}</p>}
+
+      {showShortcuts && (
+        <Modal title="Keyboard Shortcuts" onClose={() => setShowShortcuts(false)}>
+          <div class="sync-shortcuts-sheet">
+            <section>
+              <h4>Playback</h4>
+              <ul>
+                <li><kbd>{formatShortcut(SHORTCUTS.playPause)}</kbd> Play / pause</li>
+                <li><kbd>{formatShortcut(SHORTCUTS.seekBack)}</kbd> / <kbd>{formatShortcut(SHORTCUTS.seekForward)}</kbd> Seek ±1s</li>
+                <li><kbd>{formatShortcut(SHORTCUTS.seekBackFine)}</kbd> / <kbd>{formatShortcut(SHORTCUTS.seekForwardFine)}</kbd> Seek ±100ms</li>
+                <li><kbd>Esc</kbd> Shrink the enlarged player</li>
+              </ul>
+            </section>
+            <section>
+              <h4>Navigation</h4>
+              <ul>
+                <li><kbd>{formatShortcut(SHORTCUTS.prevSubtitle)}</kbd> / <kbd>{formatShortcut(SHORTCUTS.nextSubtitle)}</kbd> Previous / next subtitle line</li>
+                <li>Click the waveform to seek; drag to scrub</li>
+                <li>Click a cue block on the waveform to select its line</li>
+              </ul>
+            </section>
+            <section>
+              <h4>Sync</h4>
+              <ul>
+                <li><kbd>{formatShortcut(SHORTCUTS.capturePointA)}</kbd> Capture video time for Point A</li>
+                <li><kbd>{formatShortcut(SHORTCUTS.capturePointB)}</kbd> Capture video time for Point B (two-point mode)</li>
+              </ul>
+            </section>
+            <section>
+              <h4>Editing</h4>
+              <ul>
+                <li><kbd>{formatShortcut(SHORTCUTS.mergeSelected)}</kbd> Merge selected rows</li>
+                <li><kbd>{formatShortcut(SHORTCUTS.splitSelected)}</kbd> Split the selected row</li>
+                <li><kbd>{formatShortcut(SHORTCUTS.smartBalance)}</kbd> Balance line lengths</li>
+                <li><kbd>Shift</kbd>+click range-selects rows; <kbd>{isMacPlatform() ? "⌘" : "Ctrl"}</kbd>+click toggles a row</li>
+              </ul>
+            </section>
+          </div>
+        </Modal>
+      )}
 
       {showDebugLog && (
         <Modal title="Debug Log" onClose={() => setShowDebugLog(false)}>

@@ -4,7 +4,7 @@ import { AudioAnalysis } from "../../utils/audioAnalysis";
 import { getTransformScale, TimingTransform, transformTimestamp } from "../../utils/timing";
 import type { AnalysisStatus } from "../../hooks/useAudioAnalysis";
 
-const WAVEFORM_HEIGHT = 84;
+const WAVEFORM_HEIGHT = 96;
 
 const ZOOM_OPTIONS = [
   { label: "10s", spanMs: 10_000 },
@@ -55,6 +55,13 @@ export function Waveform({
 }: WaveformProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    rect: DOMRect;
+    windowStartMs: number;
+    spanMs: number;
+    startX: number;
+    moved: boolean;
+  } | null>(null);
   const [spanMsSetting, setSpanMsSetting] = useState(30_000);
   const [width, setWidth] = useState(0);
 
@@ -150,19 +157,60 @@ export function Waveform({
     // scale/offset participate via transformTimestamp; keep deps in sync
   }, [analysis, width, currentMs, spanMs, windowStartMs, subtitles, scale, offsetMs, activeSubtitleIndex, selectedSubtitleIndexes]);
 
-  const handleCanvasClick = (event: MouseEvent) => {
-    const canvas = canvasRef.current;
-    if (!canvas || !analysis) return;
-    const rect = canvas.getBoundingClientRect();
-    const ms = Math.max(0, Math.round(xToMs(event.clientX - rect.left)));
-    const hitIndex = subtitles.findIndex((sub) => {
-      const startMs = transformTimestamp(sub.startMs, timingTransform);
-      const endMs = transformTimestamp(sub.endMs, timingTransform);
-      return ms >= startMs && ms <= endMs;
-    });
-    if (hitIndex >= 0) onSelectSubtitle(hitIndex);
+  // Drag scrubs with the window frozen at mousedown, so the waveform does not
+  // slide under the cursor while the playhead-following window re-centers.
+  const dragMs = (drag: NonNullable<typeof dragRef.current>, clientX: number): number => {
+    const x = clientX - drag.rect.left;
+    return Math.max(0, Math.round(drag.windowStartMs + (x / Math.max(1, drag.rect.width)) * drag.spanMs));
+  };
+
+  const handleDragMove = (event: MouseEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (Math.abs(event.clientX - drag.startX) > 3) drag.moved = true;
+    if (drag.moved) onSeekToMs(dragMs(drag, event.clientX));
+  };
+
+  const handleDragEnd = (event: MouseEvent) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    document.removeEventListener("mousemove", handleDragMove);
+    document.removeEventListener("mouseup", handleDragEnd);
+    if (!drag) return;
+
+    const ms = dragMs(drag, event.clientX);
+    if (!drag.moved) {
+      const hitIndex = subtitles.findIndex((sub) => {
+        const startMs = transformTimestamp(sub.startMs, timingTransform);
+        const endMs = transformTimestamp(sub.endMs, timingTransform);
+        return ms >= startMs && ms <= endMs;
+      });
+      if (hitIndex >= 0) onSelectSubtitle(hitIndex);
+    }
     onSeekToMs(ms);
   };
+
+  const handleCanvasMouseDown = (event: MouseEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !analysis || event.button !== 0) return;
+    event.preventDefault();
+    dragRef.current = {
+      rect: canvas.getBoundingClientRect(),
+      windowStartMs,
+      spanMs,
+      startX: event.clientX,
+      moved: false,
+    };
+    document.addEventListener("mousemove", handleDragMove);
+    document.addEventListener("mouseup", handleDragEnd);
+  };
+
+  useEffect(() => {
+    return () => {
+      document.removeEventListener("mousemove", handleDragMove);
+      document.removeEventListener("mouseup", handleDragEnd);
+    };
+  }, []);
 
   if (status === "idle") return null;
 
@@ -174,7 +222,7 @@ export function Waveform({
             ref={canvasRef}
             class="sync-waveform-canvas"
             style={{ width: "100%", height: `${WAVEFORM_HEIGHT}px` }}
-            onClick={handleCanvasClick}
+            onMouseDown={handleCanvasMouseDown}
           />
           <div class="sync-waveform-zoom">
             {ZOOM_OPTIONS.map((option) => (

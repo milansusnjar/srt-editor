@@ -606,6 +606,31 @@
       background: rgba(29, 29, 31, 0.88);
     }
 
+    .sync-enlarge-video {
+      top: 46px;
+      right: 10px;
+    }
+
+    .sync-video-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 890;
+    }
+
+    body.sync-page .sync-video-stage.is-enlarged {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: min(84vw, 1280px);
+      height: min(76vh, 800px);
+      z-index: 900;
+      border-style: solid;
+      border-color: #3a3a3c;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+    }
+
     .sync-open-folder {
       position: absolute;
       top: 10px;
@@ -1433,6 +1458,44 @@
     /* rail children keep natural height; the rail itself scrolls */
     body.sync-page .sync-side-panels > * {
       flex-shrink: 0;
+    }
+
+    .sync-shortcuts-sheet {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(220px, 1fr));
+      gap: 18px 28px;
+    }
+
+    .sync-shortcuts-sheet h4 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #86868b;
+    }
+
+    .sync-shortcuts-sheet ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: #3a3a3c;
+    }
+
+    .sync-shortcuts-sheet kbd {
+      display: inline-block;
+      min-width: 20px;
+      padding: 1px 6px;
+      border: 1px solid #d1d1d6;
+      border-bottom-width: 2px;
+      border-radius: 5px;
+      background: #f9f9fb;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 650;
+      text-align: center;
+      color: #1d1d1f;
     }
 
     .sync-debug-modal {
