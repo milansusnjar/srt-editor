@@ -1,4 +1,6 @@
 import { diffArrays } from "diff";
+import { Subtitle } from "../types";
+import { formatTimestamp } from "../srt";
 
 export interface DiffSegment {
   text: string;
@@ -87,4 +89,42 @@ export function alignLines(origLines: string[], procLines: string[]): AlignedRow
   }
 
   return rows;
+}
+
+export interface SubtitleBlock {
+  rows: AlignedRow[];
+  changed: boolean;
+}
+
+const timeLine = (s: Subtitle) => `${formatTimestamp(s.startMs)} --> ${formatTimestamp(s.endMs)}`;
+
+function oneSidedBlock(sub: Subtitle, number: number, type: "removed" | "added"): SubtitleBlock {
+  const rows = [String(number), timeLine(sub), ...sub.lines].map((line): AlignedRow =>
+    type === "removed" ? { left: line, right: null, type } : { left: null, right: line, type },
+  );
+  return { rows, changed: true };
+}
+
+/** Pairs each processed subtitle with the original it came from, so a removed one does not shift the rest. */
+export function alignSubtitles(original: Subtitle[], processed: Subtitle[]): SubtitleBlock[] {
+  const blocks: SubtitleBlock[] = [];
+  let next = 0;
+  processed.forEach((proc, i) => {
+    const source = proc.source ?? i;
+    const orig = original[source];
+    if (!orig || source < next) {
+      blocks.push(oneSidedBlock(proc, i + 1, "added"));
+      return;
+    }
+    for (; next < source; next++) blocks.push(oneSidedBlock(original[next], next + 1, "removed"));
+    next = source + 1;
+    const content = [...alignLines([timeLine(orig)], [timeLine(proc)]), ...alignLines(orig.lines, proc.lines)];
+    blocks.push({
+      // a new number alone is not a change
+      rows: [{ left: String(source + 1), right: String(i + 1), type: "equal" }, ...content],
+      changed: content.some((row) => row.type !== "equal"),
+    });
+  });
+  for (; next < original.length; next++) blocks.push(oneSidedBlock(original[next], next + 1, "removed"));
+  return blocks;
 }

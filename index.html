@@ -10,7 +10,17 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <title>SRT Editor</title>
+  <title>SRT Editor: fix subtitle files online, free</title>
+  <meta name="description" content="Fix .srt subtitles in your browser: timing, reading speed, long lines, ads and encoding. Free, no sign-up, and your files never leave your device." />
+  <link rel="canonical" href="https://srt.milanrs.dev/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://srt.milanrs.dev/" />
+  <meta property="og:title" content="SRT Editor: fix subtitle files online, free" />
+  <meta property="og:description" content="Fix .srt subtitles in your browser: timing, reading speed, long lines, ads and encoding. Free, no sign-up, and your files never leave your device." />
+  <meta property="og:image" content="https://srt.milanrs.dev/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -54,6 +64,13 @@
       color: #1d1d1f;
       font-weight: 700;
       font-size: 22px;
+    }
+
+    .tagline {
+      margin: -16px 0 24px;
+      color: #6e6e73;
+      font-size: 14px;
+      line-height: 1.5;
     }
 
     .app-header h1 {
@@ -116,7 +133,33 @@
 
     #drop-prompt { text-align: center; }
     #drop-prompt p { color: #6e6e73; font-size: 15px; }
-    #drop-prompt .hint { font-size: 12px; margin-top: 8px; color: #aeaeb2; }
+    #drop-prompt .hint { font-size: 12px; margin-top: 8px; }
+    #sample-btn {
+      margin-top: 12px;
+      padding: 6px 12px;
+      border: none;
+      border-radius: 6px;
+      background: #e8eef6;
+      color: #2565AE;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #sample-btn:hover { background: #dbe5f2; }
+
+    .load-errors {
+      list-style: none;
+      margin-top: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #fde8e8;
+      color: #9a3232;
+      font-size: 13px;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+    .run-hint { margin-top: 10px; color: #6e6e73; font-size: 13px; }
 
     /* ---- File list (inside drop zone) ---- */
     #file-items {
@@ -145,22 +188,6 @@
       transition: opacity 0.2s, transform 0.2s;
       overflow: hidden;
     }
-    .file-item.removing {
-      opacity: 0;
-      transform: translateX(-30px);
-    }
-    .file-item.collapsing {
-      opacity: 0;
-      transform: translateX(-30px);
-      min-height: 0 !important;
-      height: 0 !important;
-      padding-top: 0 !important;
-      padding-bottom: 0 !important;
-      margin-top: 0 !important;
-      margin-bottom: 0 !important;
-      transition: height 0.2s, padding 0.2s, margin 0.2s;
-    }
-
     .file-item .file-name {
       flex: 1;
       overflow: hidden;
@@ -2100,7 +2127,7 @@
       font-size: 11px;
       text-transform: uppercase;
       letter-spacing: 0.5px;
-      color: #aeaeb2;
+      color: #636366;
       border-radius: 6px 6px 0 0;
       position: sticky;
       top: -20px;
@@ -2135,28 +2162,18 @@
       min-height: 1.5em;
     }
 
-    .diff-line-changed {
-      background: #e6f9e6;
-    }
-
-    .diff-line-removed {
-      background: #fde8e8;
-      color: #9a3232;
-    }
-
-    .diff-line-added {
-      background: #e6f9e6;
-      color: #2d6a2d;
-    }
+    .diff-line-old { background: #fde8e8; }
+    .diff-line-new { background: #e6f9e6; }
 
     .diff-line-empty {
       background: #f0f0f2;
     }
 
-    .diff-char {
-      background: #b3ecb3;
-      border-radius: 2px;
-    }
+    .diff-char { border-radius: 2px; }
+    .diff-line-old .diff-char { background: #f8bcbc; }
+    .diff-line-new .diff-char { background: #b3ecb3; }
+
+    .diff-none { padding: 16px 8px; color: #6e6e73; font-size: 13px; }
 
     /* ---- Log (modal content) ---- */
     .log-file-section {
@@ -2315,17 +2332,20 @@
         border-radius: 0;
       }
 
-      .diff-grid,
-      .diff-header-row {
-        grid-template-columns: 1fr;
-      }
+      .diff-grid { grid-template-columns: 1fr; }
+      .diff-line-same, .diff-line-empty { display: none; }
+      .diff-line-old::before { content: "− "; }
+      .diff-line-new::before { content: "+ "; }
 
       .diff-line { font-size: 11px; }
     }
   </style>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"><h1>SRT Editor</h1><p class="tagline">Fix .srt subtitles in your browser: timing, reading speed, long lines, dialog dashes, ads and encoding. Free, and your files never leave your device.</p></div>
+  <script>
+    if (location.pathname === "/sync") document.getElementById("app").textContent = "";
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

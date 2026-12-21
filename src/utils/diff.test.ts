@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { alignLines, computeDiff } from "./diff";
+import { alignLines, alignSubtitles, computeDiff } from "./diff";
 
 describe("alignLines", () => {
   it("returns equal rows for identical lines", () => {
@@ -92,5 +92,28 @@ describe("computeDiff", () => {
     const { left, right } = computeDiff("same", "same");
     expect(left).toEqual([{ text: "same", changed: false }]);
     expect(right).toEqual([{ text: "same", changed: false }]);
+  });
+});
+
+describe("alignSubtitles", () => {
+  const sub = (startMs: number, text: string, source?: number) => ({
+    index: 1, startMs, endMs: startMs + 1000, lines: [text], source,
+  });
+
+  it("keeps later subtitles paired when the first one is removed", () => {
+    const blocks = alignSubtitles(
+      [sub(0, "ad"), sub(2000, "- Hello"), sub(4000, "Bye")],
+      [sub(2000, "Hello", 1), sub(4000, "Bye", 2)],
+    );
+    expect(blocks.map((b) => b.changed)).toEqual([true, true, false]);
+    expect(blocks[0].rows.every((r) => r.type === "removed")).toBe(true);
+    expect(blocks[1].rows[0]).toEqual({ left: "2", right: "1", type: "equal" });
+    expect(blocks[1].rows[2]).toEqual({ left: "- Hello", right: "Hello", type: "modified" });
+  });
+
+  it("shows subtitles merged into an earlier one as removed", () => {
+    const blocks = alignSubtitles([sub(0, "a"), sub(1000, "b"), sub(3000, "c")], [sub(0, "a b", 0), sub(3000, "c", 2)]);
+    expect(blocks.map((b) => b.rows[0].type)).toEqual(["equal", "removed", "equal"]);
+    expect(blocks[2].changed).toBe(false);
   });
 });

@@ -26,6 +26,7 @@ export function getDownloadName(file: SrtFile, pluginStates: Map<string, { enabl
 
 export function fileChanged(file: SrtFile): boolean {
   if (file.encoding !== file.originalEncoding) return true;
+  if (file.outputName !== undefined && file.outputName !== file.name) return true;
   if (file.originalSubtitles.length !== file.subtitles.length) return true;
   for (let i = 0; i < file.subtitles.length; i++) {
     const orig = file.originalSubtitles[i];
@@ -36,14 +37,14 @@ export function fileChanged(file: SrtFile): boolean {
   return false;
 }
 
-export function downloadFile(file: SrtFile, pluginStates: Map<string, { enabled: boolean; params: Record<string, number>; textParams: Record<string, string> }>) {
+export function downloadFile(file: SrtFile) {
   const content = serializeSrt(file.subtitles);
   const bytes = encode(content, file.encoding);
   const blob = new Blob([bytes as unknown as ArrayBuffer], { type: "application/octet-stream" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = getDownloadName(file, pluginStates);
+  a.download = file.outputName ?? file.name;
   a.click();
   URL.revokeObjectURL(url);
 }

@@ -3,6 +3,8 @@ export interface Subtitle {
   startMs: number;
   endMs: number;
   lines: string[];
+  /** Position in originalSubtitles, set when plugins run */
+  source?: number;
 }
 
 export interface SrtFile {
@@ -11,6 +13,8 @@ export interface SrtFile {
   originalEncoding: string;
   subtitles: Subtitle[];
   originalSubtitles: Subtitle[];
+  /** Download name, fixed when plugins run */
+  outputName?: string;
 }
 
 export interface PluginConfig {

@@ -1,9 +1,9 @@
 import { Subtitle } from "./types";
 
 export function parseTimestamp(ts: string): number {
-  // Format: HH:MM:SS,mmm
-  const match = ts.trim().match(/^(\d{2}):(\d{2}):(\d{2}),(\d{3})$/);
-  if (!match) throw new Error(`Invalid timestamp: "${ts}"`);
+  // Format: HH:MM:SS,mmm (some files use a dot before the milliseconds)
+  const match = ts.trim().match(/^(\d{2}):(\d{2}):(\d{2})[,.](\d{3})$/);
+  if (!match) throw new Error(`Invalid timestamp: "${ts.trim()}"`);
   const [, h, m, s, ms] = match;
   return (
     parseInt(h) * 3600000 +

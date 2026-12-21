@@ -1,19 +1,18 @@
 import { useRef, useState } from "preact/hooks";
 import { SrtFile } from "../types";
 import { FileItem } from "./FileItem";
-import { PluginStateEntry } from "../hooks/usePluginState";
 
 interface DropZoneProps {
   files: SrtFile[];
   hasRun: boolean;
-  pluginStates: Map<string, PluginStateEntry>;
-  onFiles: (fileList: FileList) => void;
+  onFiles: (files: File[]) => void;
+  onLoadSample: () => void;
   onShowDiff: (file: SrtFile) => void;
   onShowInfo: (file: SrtFile) => void;
   onRemoveFile: (file: SrtFile) => void;
 }
 
-export function DropZone({ files, hasRun, pluginStates, onFiles, onShowDiff, onShowInfo, onRemoveFile }: DropZoneProps) {
+export function DropZone({ files, hasRun, onFiles, onLoadSample, onShowDiff, onShowInfo, onRemoveFile }: DropZoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragover, setDragover] = useState(false);
   const hasFiles = files.length > 0;
@@ -32,7 +31,7 @@ export function DropZone({ files, hasRun, pluginStates, onFiles, onShowDiff, onS
   const handleChange = () => {
     const input = inputRef.current;
     if (input?.files && input.files.length > 0) {
-      onFiles(input.files);
+      onFiles(Array.from(input.files));
       input.value = "";
     }
   };
@@ -48,13 +47,14 @@ export function DropZone({ files, hasRun, pluginStates, onFiles, onShowDiff, onS
         onDrop={(e) => {
           e.preventDefault();
           setDragover(false);
-          if (e.dataTransfer?.files) onFiles(e.dataTransfer.files);
+          if (e.dataTransfer?.files.length) onFiles(Array.from(e.dataTransfer.files));
         }}
       >
         {!hasFiles && (
           <div id="drop-prompt">
             <p>Drop .srt file(s) here</p>
             <p class="hint">or click to select</p>
+            <button type="button" id="sample-btn" onClick={onLoadSample}>Try a sample file</button>
           </div>
         )}
         {hasFiles && (
@@ -64,7 +64,6 @@ export function DropZone({ files, hasRun, pluginStates, onFiles, onShowDiff, onS
                 key={f.name}
                 file={f}
                 hasRun={hasRun}
-                pluginStates={pluginStates}
                 onShowDiff={onShowDiff}
                 onShowInfo={onShowInfo}
                 onRemove={onRemoveFile}

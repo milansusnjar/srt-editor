@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getDownloadName } from "./files";
+import { fileChanged, getDownloadName } from "./files";
 import { SrtFile } from "../types";
 
 const file = (name: string): SrtFile => ({
@@ -49,5 +49,12 @@ describe("getDownloadName", () => {
 
   it("returns original name when ext is whitespace only", () => {
     expect(getDownloadName(file("Movie.srt"), states("   "))).toBe("Movie.srt");
+  });
+});
+
+describe("fileChanged", () => {
+  it("counts a new output name as a change", () => {
+    expect(fileChanged({ ...file("Movie.srt"), outputName: "Movie.sr.srt" })).toBe(true);
+    expect(fileChanged({ ...file("Movie.srt"), outputName: "Movie.srt" })).toBe(false);
   });
 });

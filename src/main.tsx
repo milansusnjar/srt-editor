@@ -1,13 +1,13 @@
 import { render, ComponentType } from "preact";
 import { useState, useEffect, useCallback } from "preact/hooks";
 import { SrtFile, Subtitle, FileProcessingLog } from "./types";
-import { parseSrt } from "./srt";
 import { allPlugins } from "./plugins";
 import { ENCODING_MAP } from "./plugins/encoding";
-import { detectEncoding, decode } from "./encoding";
 import { usePluginState, PluginStateEntry } from "./hooks/usePluginState";
 import { usePresets } from "./hooks/usePresets";
-import { fileChanged, downloadFile } from "./utils/files";
+import { fileChanged, downloadFile, getDownloadName } from "./utils/files";
+import { loadSrtFiles } from "./utils/loadFiles";
+import { createSampleFile } from "./sample";
 import { DropZone } from "./components/DropZone";
 import { ActionButtons } from "./components/ActionButtons";
 import { PresetBar } from "./components/PresetBar";
@@ -23,7 +23,10 @@ posthog.init(import.meta.env.VITE_PUBLIC_POSTHOG_KEY, {
   defaults: "2026-05-30",
 });
 
-const VERSION = "1.15";
+const VERSION = "1.16";
+// index.html has the same text for crawlers and the first paint
+const TAGLINE =
+  "Fix .srt subtitles in your browser: timing, reading speed, long lines, dialog dashes, ads and encoding. Free, and your files never leave your device.";
 
 type AppMode = "fix" | "sync";
 
@@ -45,10 +48,14 @@ function App() {
   const [mode, setMode] = useState<AppMode>(() => modeFromPath(window.location.pathname));
   const [VideoSync, setVideoSync] = useState<ComponentType | null>(null);
   const [files, setFiles] = useState<SrtFile[]>([]);
-  const [hasRun, setHasRun] = useState(false);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  // settings used for the last run; the result is valid only while they are unchanged
+  const [runStates, setRunStates] = useState<Map<string, PluginStateEntry> | null>(null);
   const [processingLogs, setProcessingLogs] = useState<FileProcessingLog[]>([]);
   const [modal, setModal] = useState<ModalState>(null);
   const { pluginStates, togglePlugin, setParam, setTextParam, setAllStates } = usePluginState();
+  const hasRun = files.length > 0 && runStates === pluginStates;
+  const hasActivePlugin = [...pluginStates.values()].some((state) => state.enabled);
   const { presets, activePresetId, setActivePresetId, findPreset, savePreset, deletePreset } = usePresets();
 
   // Applying a preset replaces all plugin state and marks it active.
@@ -95,40 +102,20 @@ function App() {
     setTextParam(pid, key, value);
   }, [setTextParam, setActivePresetId]);
 
-  const handleFiles = useCallback((fileList: FileList) => {
-    const srtFiles = Array.from(fileList).filter((f) => f.name.endsWith(".srt"));
-    if (srtFiles.length === 0) return;
-
-    posthog.capture("files_loaded", { file_count: srtFiles.length });
-
-    setHasRun(false);
+  const handleFiles = useCallback(async (list: File[]) => {
+    const { files: loaded, errors } = await loadSrtFiles(list);
+    setLoadErrors(errors);
+    if (loaded.length === 0) return;
+    posthog.capture("files_loaded", { file_count: loaded.length });
+    setRunStates(null);
     setProcessingLogs([]);
-
-    let loaded = 0;
-    const newFiles: SrtFile[] = [];
-
-    for (const file of srtFiles) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const bytes = new Uint8Array(reader.result as ArrayBuffer);
-        const encoding = detectEncoding(bytes);
-        const content = decode(bytes, encoding);
-        const subtitles = parseSrt(content);
-        newFiles.push({
-          name: file.name,
-          encoding,
-          originalEncoding: encoding,
-          subtitles,
-          originalSubtitles: subtitles,
-        });
-        loaded++;
-        if (loaded === srtFiles.length) {
-          setFiles(newFiles);
-        }
-      };
-      reader.readAsArrayBuffer(file);
-    }
+    setFiles(loaded);
   }, []);
+
+  const loadSample = useCallback(() => {
+    posthog.capture("sample_loaded");
+    void handleFiles([createSampleFile()]);
+  }, [handleFiles]);
 
   const runPlugins = useCallback(() => {
     if (files.length === 0) return;
@@ -146,8 +133,9 @@ function App() {
 
     const logs: FileProcessingLog[] = [];
     const updatedFiles = files.map((file) => {
-      let subtitles: Subtitle[] = file.originalSubtitles.map((s) => ({
+      let subtitles: Subtitle[] = file.originalSubtitles.map((s, source) => ({
         ...s,
+        source,
         lines: [...s.lines],
       }));
       let encoding = file.originalEncoding;
@@ -207,14 +195,17 @@ function App() {
         notes.push("Encoding override: Windows-1250 \u2192 Windows-1251 (Cyrillic required)");
       }
 
+      const outputName = getDownloadName(file, pluginStates);
+      if (outputName !== file.name) notes.push(`File name changed: ${file.name} \u2192 ${outputName}`);
+
       logs.push({ fileName: file.name, summaries: pluginSummaries, notes });
 
-      return { ...file, subtitles, encoding };
+      return { ...file, subtitles, encoding, outputName };
     });
 
     setFiles(updatedFiles);
     setProcessingLogs(logs);
-    setHasRun(true);
+    setRunStates(pluginStates);
     posthog.capture("plugins_run", {
       file_count: files.length,
       active_plugin_count: activePlugins.size,
@@ -226,8 +217,8 @@ function App() {
     const changed = files.filter((f) => fileChanged(f));
     if (changed.length === 0) return;
     posthog.capture("files_downloaded_all", { file_count: changed.length });
-    for (const file of changed) downloadFile(file, pluginStates);
-  }, [files, pluginStates]);
+    for (const file of changed) downloadFile(file);
+  }, [files]);
 
   const hasChanges = hasRun && files.some((f) => fileChanged(f));
   const closeModal = useCallback(() => setModal(null), []);
@@ -263,23 +254,34 @@ function App() {
       {mode === "fix" ? (
         <>
           <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
+          <p class="tagline">{TAGLINE}</p>
           <DropZone
             files={files}
             hasRun={hasRun}
-            pluginStates={pluginStates}
             onFiles={handleFiles}
+            onLoadSample={loadSample}
             onShowDiff={(file) => setModal({ type: "diff", file })}
             onShowInfo={(file) => setModal({ type: "info", file })}
             onRemoveFile={(file) => setFiles((prev) => prev.filter((f) => f !== file))}
           />
+          {loadErrors.length > 0 && (
+            <ul class="load-errors" role="alert">
+              {loadErrors.map((error) => <li key={error}>{error}</li>)}
+            </ul>
+          )}
           <ActionButtons
-            canRun={files.length > 0}
+            canRun={files.length > 0 && hasActivePlugin}
             hasRun={hasRun}
             hasChanges={hasChanges}
             onRun={runPlugins}
             onShowLog={() => setModal({ type: "log" })}
             onDownloadAll={downloadAll}
           />
+          {files.length > 0 && !hasActivePlugin ? (
+            <p class="run-hint" role="status">Turn on at least one plugin to run.</p>
+          ) : files.length > 0 && runStates && !hasRun ? (
+            <p class="run-hint" role="status">Settings changed. Press Run to update the result.</p>
+          ) : null}
           <PresetBar
             presets={presets}
             activePresetId={activePresetId}

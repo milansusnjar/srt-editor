@@ -1,5 +1,13 @@
 # SRT Editor — Version Log
 
+## 1.16 — Clearer main page
+- Short description, "Try a sample file" button, page description and preview image for shared links
+- Rejected files are listed with the reason and no longer block the others; `.SRT` and `00:00:01.000` timestamps are accepted
+- Changing settings after Run clears the old result, so a file can't be downloaded with outdated content
+- Extension works on its own
+- Diff pairs subtitles instead of lines, shows only changes by default, and marks old and new lines
+- Fixed removed files staying in the list
+
 ## 1.15 — Sync Timing page
 - New page at `/sync` for syncing subtitles against a video or audio file; not linked from the main page
 - MKV files play right away, including AC-3, E-AC-3, DTS and TrueHD sound, decoded on the fly with Mediabunny

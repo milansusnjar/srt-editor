@@ -1,23 +1,21 @@
 import { useRef } from "preact/hooks";
 import { SrtFile } from "../types";
-import { encodingLabel, encodingClass, fileChanged, getDownloadName, downloadFile } from "../utils/files";
+import { encodingLabel, encodingClass, fileChanged, downloadFile } from "../utils/files";
 import { CloseIcon, DownloadIcon, DiffIcon, InfoIcon } from "../utils/icons";
-import { PluginStateEntry } from "../hooks/usePluginState";
 import posthog from "posthog-js";
 
 interface FileItemProps {
   file: SrtFile;
   hasRun: boolean;
-  pluginStates: Map<string, PluginStateEntry>;
   onShowDiff: (file: SrtFile) => void;
   onShowInfo: (file: SrtFile) => void;
   onRemove: (file: SrtFile) => void;
 }
 
-export function FileItem({ file, hasRun, pluginStates, onShowDiff, onShowInfo, onRemove }: FileItemProps) {
+export function FileItem({ file, hasRun, onShowDiff, onShowInfo, onRemove }: FileItemProps) {
   const changed = hasRun && fileChanged(file);
   const unchanged = hasRun && !changed;
-  const displayName = hasRun ? getDownloadName(file, pluginStates) : file.name;
+  const displayName = (hasRun && file.outputName) || file.name;
   const enc = hasRun ? file.encoding : file.originalEncoding;
   const rowRef = useRef<HTMLDivElement>(null);
 
@@ -25,21 +23,17 @@ export function FileItem({ file, hasRun, pluginStates, onShowDiff, onShowInfo, o
     e.stopPropagation();
     posthog.capture("file_removed");
     const el = rowRef.current;
-    if (el) {
-      // Phase 1: fade out + slide
-      el.classList.add("removing");
-      el.addEventListener("transitionend", (ev) => {
-        if (ev.propertyName !== "opacity") return;
-        // Phase 2: collapse height
-        el.style.height = el.offsetHeight + "px";
-        requestAnimationFrame(() => {
-          el.classList.add("collapsing");
-          el.addEventListener("transitionend", () => onRemove(file), { once: true });
-        });
-      }, { once: true });
-    } else {
-      onRemove(file);
-    }
+    if (!el) return onRemove(file);
+    el.style.pointerEvents = "none";
+    const { height } = el.getBoundingClientRect();
+    el.animate(
+      [
+        { opacity: 1, height: `${height}px`, minHeight: 0 },
+        { opacity: 0, height: `${height}px`, minHeight: 0, transform: "translateX(-30px)", offset: 0.5 },
+        { opacity: 0, height: 0, minHeight: 0, padding: 0, margin: 0, transform: "translateX(-30px)" },
+      ],
+      { duration: 300, fill: "forwards" },
+    ).onfinish = () => onRemove(file);
   };
 
   return (
@@ -76,7 +70,7 @@ export function FileItem({ file, hasRun, pluginStates, onShowDiff, onShowInfo, o
           <button
             class="file-action-btn"
             title="Download"
-            onClick={(e) => { e.stopPropagation(); posthog.capture("file_downloaded"); downloadFile(file, pluginStates); }}
+            onClick={(e) => { e.stopPropagation(); posthog.capture("file_downloaded"); downloadFile(file); }}
           >
             <DownloadIcon />
           </button>

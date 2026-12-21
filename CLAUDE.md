@@ -11,6 +11,7 @@ src/
 ├── main.tsx                  — App component + render entry point + page routing (/ vs /sync)
 ├── types.ts                  — Shared interfaces (Subtitle, SrtFile, PluginConfig, PluginParam, FileProcessingLog)
 ├── srt.ts                    — SRT parser (parseSrt) and serializer (serializeSrt)
+├── sample.ts                 — Sample file for the "Try a sample file" button
 ├── constants.ts              — Global constants (e.g. MIN_SUBTITLE_BUFFER_MS)
 ├── encoding.ts               — Encoding detection & codec (UTF-8, Windows-1250, Windows-1251, UTF-16 LE/BE)
 ├── components/
@@ -41,7 +42,8 @@ src/
 ├── utils/
 │   ├── icons.tsx             — SVG icon components (DownloadIcon, DiffIcon, InfoIcon, LogIcon)
 │   ├── files.ts              — fileChanged(), getDownloadName(), downloadFile(), encodingLabel/Class
-│   ├── diff.ts               — computeDiff() pure function
+│   ├── loadFiles.ts          — loadSrtFiles(): reads and parses files, collects a reason per rejected file
+│   ├── diff.ts               — computeDiff(), alignLines(), alignSubtitles() (pairs by Subtitle.source)
 │   ├── subInfo.ts            — computeSubInfo() subtitle statistics
 │   ├── subtitleText.ts       — stripSubtitleTags(), visibleCharCount() (single source of truth)
 │   ├── subtitleEdit.ts       — Pure subtitle editing helpers (merge/split/balance/reindex)
