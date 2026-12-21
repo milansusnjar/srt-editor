@@ -254,6 +254,9 @@ function App() {
         onParamChange={handleParamChange}
         onTextParamChange={handleTextParamChange}
       />
+      <footer>
+        Made by <a href="https://milanrs.dev">Milan Šušnjar</a>
+      </footer>
       {modal?.type === "diff" && (
         <Modal title={`Diff \u2014 ${modal.file.name}`} onClose={closeModal}>
           <DiffView file={modal.file} />
