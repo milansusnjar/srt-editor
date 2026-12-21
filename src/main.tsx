@@ -1,4 +1,4 @@
-import { render } from "preact";
+import { render, ComponentType } from "preact";
 import { useState, useEffect, useCallback } from "preact/hooks";
 import { SrtFile, Subtitle, FileProcessingLog } from "./types";
 import { parseSrt } from "./srt";
@@ -10,7 +10,6 @@ import { usePresets } from "./hooks/usePresets";
 import { fileChanged, downloadFile } from "./utils/files";
 import { DropZone } from "./components/DropZone";
 import { ActionButtons } from "./components/ActionButtons";
-import { VideoSync } from "./components/VideoSync";
 import { PresetBar } from "./components/PresetBar";
 import { PluginList } from "./components/PluginList";
 import { Modal } from "./components/Modal";
@@ -44,6 +43,7 @@ type ModalState =
 
 function App() {
   const [mode, setMode] = useState<AppMode>(() => modeFromPath(window.location.pathname));
+  const [VideoSync, setVideoSync] = useState<ComponentType | null>(null);
   const [files, setFiles] = useState<SrtFile[]>([]);
   const [hasRun, setHasRun] = useState(false);
   const [processingLogs, setProcessingLogs] = useState<FileProcessingLog[]>([]);
@@ -239,17 +239,11 @@ function App() {
     }
   }, []);
 
+  // loaded on demand so the main page does not download the media code
   useEffect(() => {
-    if (!hasChanges) return;
-
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [hasChanges]);
+    if (mode !== "sync") return;
+    void import("./components/VideoSync").then((module) => setVideoSync(() => module.VideoSync));
+  }, [mode]);
 
   useEffect(() => {
     document.body.classList.toggle("sync-page", mode === "sync");
@@ -266,30 +260,9 @@ function App() {
 
   return (
     <>
-      <header class="app-header">
-        <div class="mode-tabs" role="tablist" aria-label="Editor mode">
-          <button
-            type="button"
-            class={mode === "fix" ? "active" : ""}
-            aria-selected={mode === "fix"}
-            onClick={() => selectMode("fix")}
-          >
-            Fix Subtitles
-          </button>
-          <button
-            type="button"
-            class={mode === "sync" ? "active" : ""}
-            aria-selected={mode === "sync"}
-            onClick={() => selectMode("sync")}
-          >
-            Sync Timing
-          </button>
-        </div>
-        <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
-      </header>
-
       {mode === "fix" ? (
         <>
+          <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
           <DropZone
             files={files}
             hasRun={hasRun}
@@ -321,9 +294,34 @@ function App() {
             onParamChange={handleParamChange}
             onTextParamChange={handleTextParamChange}
           />
+          <footer>
+            Made by <a href="https://milanrs.dev">Milan Šušnjar</a>
+          </footer>
         </>
       ) : (
-        <VideoSync />
+        <>
+          <header class="app-header">
+            <div class="mode-tabs" role="tablist" aria-label="Editor mode">
+              <button
+                type="button"
+                aria-selected={false}
+                onClick={() => selectMode("fix")}
+              >
+                Fix Subtitles
+              </button>
+              <button
+                type="button"
+                class="active"
+                aria-selected={true}
+                onClick={() => selectMode("sync")}
+              >
+                Sync Timing
+              </button>
+            </div>
+            <h1 title={`Version ${VERSION}`}>SRT Editor</h1>
+          </header>
+          {VideoSync && <VideoSync />}
+        </>
       )}
       {modal?.type === "diff" && (
         <Modal title={`Diff \u2014 ${modal.file.name}`} onClose={closeModal}>

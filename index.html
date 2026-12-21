@@ -2,6 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <script>
+    // srt.milanrs.online moved to srt.milanrs.dev
+    if (location.hostname === "srt.milanrs.online") {
+      location.replace("https://srt.milanrs.dev" + location.pathname + location.search + location.hash);
+    }
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <title>SRT Editor</title>
@@ -44,9 +50,14 @@
     }
 
     h1 {
+      margin-bottom: 24px;
       color: #1d1d1f;
       font-weight: 700;
       font-size: 22px;
+    }
+
+    .app-header h1 {
+      margin-bottom: 0;
       white-space: nowrap;
     }
 
@@ -57,6 +68,14 @@
       text-transform: uppercase;
       letter-spacing: 1px;
     }
+
+    footer {
+      margin-top: 32px;
+      color: #6e6e73;
+      font-size: 13px;
+      text-align: center;
+    }
+    footer a { color: #2565AE; }
 
     /* ---- Drop zone ---- */
     #drop-zone {
