@@ -23,7 +23,7 @@ posthog.init(import.meta.env.VITE_PUBLIC_POSTHOG_KEY, {
   defaults: "2026-05-30",
 });
 
-const VERSION = "1.14";
+const VERSION = "1.15";
 
 type AppMode = "fix" | "sync";
 

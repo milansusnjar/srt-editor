@@ -26,7 +26,7 @@ src/
 │   ├── InfoView.tsx          — Subtitle stats modal (before/after)
 │   ├── VideoSync.tsx         — Sync Timing page container (state + composition)
 │   └── sync/
-│       ├── MediaStage.tsx    — Video drop zone, video/audio elements, prep overlays
+│       ├── MediaStage.tsx    — Video drop zone, video element, subtitle overlay
 │       ├── Waveform.tsx      — Canvas waveform with subtitle cue overlay, zoom, click-to-seek
 │       ├── Transport.tsx     — Play/pause, scrub bar, ±100ms/±1s buttons
 │       ├── SubtitleGrid.tsx  — Editable subtitle table + stats/threshold chips + selected-row editor
@@ -36,8 +36,8 @@ src/
 ├── hooks/
 │   ├── usePluginState.ts     — Plugin state + localStorage persistence (+ setAllStates for presets)
 │   ├── usePresets.ts         — Presets (built-ins + user) CRUD + localStorage persistence
-│   ├── useMediaPlayback.ts   — Media elements, playback/seek state, video/audio prep flow
-│   └── useAudioAnalysis.ts   — Runs PCM extraction + analysis when playback prep is done
+│   ├── useMediaPlayback.ts   — Video element, decoded audio, playback/seek state
+│   └── useAudioAnalysis.ts   — Decodes the audio track in the background into an AudioAnalysis
 ├── utils/
 │   ├── icons.tsx             — SVG icon components (DownloadIcon, DiffIcon, InfoIcon, LogIcon)
 │   ├── files.ts              — fileChanged(), getDownloadName(), downloadFile(), encodingLabel/Class
@@ -47,11 +47,10 @@ src/
 │   ├── subtitleEdit.ts       — Pure subtitle editing helpers (merge/split/balance/reindex)
 │   ├── timing.ts             — TimingTransform (offset + scale), two-point solve
 │   ├── shortcuts.ts          — Keyboard shortcut matching/formatting helpers
-│   ├── videoProbe.ts         — Container + unsupported-audio detection from file bytes
-│   ├── videoPrep.ts          — ffmpeg.wasm playback prep + extractPcmForAnalysis()
-│   ├── videoPrepCache.ts     — IndexedDB cache for prepared playback blobs (LRU-capped)
-│   ├── videoPrepTypes.ts     — Prep/playback shared types
-│   ├── audioAnalysis.ts      — computeAudioAnalysis(): 10ms peaks + energy from PCM
+│   ├── mediaAudio.ts         — openMediaAudio(): reads tracks with Mediabunny, picks native or decoded sound
+│   ├── decodedAudioPlayer.ts — Web Audio playback that follows the video clock
+│   ├── joinBuffers.ts        — Joins tiny decoded buffers before scheduling
+│   ├── audioAnalysis.ts      — AudioAnalyzer: 10 ms peaks + energy from decoded chunks
 │   ├── audioAnalysisCache.ts — IndexedDB cache for analysis results
 │   ├── autoSync.ts           — Auto-sync: energy VAD + FFT cross-correlation over scale candidates
 │   ├── fft.ts                — Radix-2 FFT
@@ -101,9 +100,10 @@ src/
 - Modal system uses conditional rendering + `useEffect` for body scroll lock and Escape key.
 
 ### Sync Timing page
-- Playback strategy for MKV/unsupported audio: Chrome plays the raw MKV video track natively (silent); audio is transcoded to AAC with ffmpeg.wasm and played through a hidden `<audio>` element, drift-corrected against `video.currentTime` ("dual" mode). Files >150 MB get a 5-minute preview first, then full audio in the background.
-- There is a **single shared ffmpeg.wasm worker** — never run two prep jobs concurrently. `useAudioAnalysis` waits for playback prep to finish before extracting PCM.
-- Waveform + auto-sync work on `AudioAnalysis` (10 ms peak + RMS energy frames from 8 kHz mono PCM), cached in IndexedDB alongside the prepared-playback cache.
+- The page is not linked from `/` and its code is a separate chunk; the main page must stay unaffected by it.
+- Chrome plays the MKV picture natively, but not AC-3, E-AC-3, DTS or TrueHD sound. For those the video element is muted and `DecodedAudioPlayer` decodes the audio on demand with Mediabunny ("decoded" mode). If the picture is unsupported, only the sound plays ("audio" mode).
+- The file is never loaded or converted as a whole; keep it that way, since that is what made the earlier ffmpeg.wasm version run out of memory.
+- Waveform + auto-sync work on `AudioAnalysis` (10 ms peak + RMS energy frames of a mono mix), cached in IndexedDB. The waveform fills in while the analysis runs; auto-sync waits for it to finish.
 - Auto-sync (`utils/autoSync.ts`) is ffsubsync-style: binary speech signal (energy quantile threshold) cross-correlated via FFT with the subtitle on/off signal, over a fixed set of framerate-ratio scale candidates; the result feeds `TimingTransform` (offsetMs + scale) and reports a confidence score.
 - All timing edits are non-destructive: raw subtitle times stay untouched; `TimingTransform` is applied on preview/download.
 

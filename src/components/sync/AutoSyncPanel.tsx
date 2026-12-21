@@ -50,13 +50,11 @@ export function AutoSyncPanel({
     ? "Load a subtitle file to enable auto-sync."
     : analysisStatus === "running"
       ? `Analyzing audio… ${Math.round(analysisProgress * 100)}%`
-      : analysisStatus === "waiting"
-        ? "Waiting for audio analysis…"
-        : analysisStatus === "error"
-          ? "Audio analysis failed, so auto-sync is unavailable."
-          : analysisStatus !== "done"
-            ? "Load a video to enable auto-sync."
-            : "";
+      : analysisStatus === "error"
+        ? "Audio analysis failed, so auto-sync is unavailable."
+        : analysisStatus !== "done"
+          ? "Load a video to enable auto-sync."
+          : "";
 
   return (
     <div class="sync-panel sync-autosync">

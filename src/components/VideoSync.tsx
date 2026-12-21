@@ -72,42 +72,27 @@ export function VideoSync() {
   const subtitleInputRef = useRef<HTMLInputElement>(null);
   const {
     videoRef,
-    audioRef,
     videoUrl,
-    audioUrl,
+    videoHandlers,
     playbackMode,
     sourceFile,
-    videoName,
-    videoPrepared,
-    audioPrepStage,
-    videoPrepProgress,
-    videoPrepMessage,
+    audio,
+    mediaReady,
     isPlaying,
-    setIsPlaying,
     currentMs,
-    setCurrentMs,
     durationMs,
     videoError,
     debugLog,
-    mediaReady,
-    videoBusy,
-    fullAudioBusy,
-    hasVisibleVideo,
-    getMedia,
     loadVideoFile,
     clearVideo,
     togglePlayback,
     seekBy,
     seekToMs,
-    setPlaybackTime,
-    syncCurrentTime,
-    handleLoadedMetadata,
-    handleVideoElementError,
-    handleAudioElementError,
+    getCurrentSeconds,
   } = useMediaPlayback();
+  const videoName = sourceFile?.name ?? "";
 
-  const analysisReady = Boolean(sourceFile) && mediaReady && !videoBusy && !fullAudioBusy;
-  const audioAnalysis = useAudioAnalysis(sourceFile, analysisReady, durationMs);
+  const audioAnalysis = useAudioAnalysis(sourceFile, audio);
   const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus>("idle");
   const [autoSyncMessage, setAutoSyncMessage] = useState("");
   const [autoSyncResult, setAutoSyncResult] = useState<AutoSyncResult | null>(null);
@@ -311,9 +296,7 @@ export function VideoSync() {
   };
 
   const captureSyncPoint = (point: "a" | "b") => {
-    const media = getMedia();
-    const videoMs = Math.round((media?.currentTime ?? currentMs / 1000) * 1000);
-    setCurrentMs(videoMs);
+    const videoMs = Math.round(getCurrentSeconds() * 1000);
     if (point === "a") {
       setSyncPointA((prev) => ({ ...prev, videoMs }));
     } else {
@@ -322,11 +305,8 @@ export function VideoSync() {
   };
 
   const seekToSyncPointLine = (subtitle: Subtitle | null) => {
-    const media = getMedia();
-    if (!media || !subtitle) return;
-    const targetMs = transformTimestamp(subtitle.startMs, timingTransform);
-    setPlaybackTime(Math.max(0, targetMs) / 1000);
-    setCurrentMs(Math.max(0, targetMs));
+    if (!mediaReady || !subtitle) return;
+    seekToMs(transformTimestamp(subtitle.startMs, timingTransform));
   };
 
   const updateSubtitleAt = (index: number, patch: Partial<Subtitle>) => {
@@ -428,9 +408,7 @@ export function VideoSync() {
   const seekToSubtitle = (index: number) => {
     const subtitle = editableSubtitles[index];
     if (!subtitle) return;
-    const targetMs = Math.max(0, transformTimestamp(subtitle.startMs, timingTransform));
-    setPlaybackTime(targetMs / 1000);
-    setCurrentMs(targetMs);
+    seekToMs(transformTimestamp(subtitle.startMs, timingTransform));
   };
 
   const focusSubtitleRow = (index: number) => {
@@ -688,7 +666,7 @@ export function VideoSync() {
     if (file.name.toLowerCase().endsWith(".srt")) {
       loadSubtitleFile(file);
     } else {
-      loadVideoFile(file);
+      void loadVideoFile(file);
     }
   };
 
@@ -937,28 +915,14 @@ export function VideoSync() {
           <div class="sync-video-row">
             <MediaStage
               videoRef={videoRef}
-              audioRef={audioRef}
               videoInputRef={videoInputRef}
               videoUrl={videoUrl}
-              audioUrl={audioUrl}
+              videoHandlers={videoHandlers}
               playbackMode={playbackMode}
-              videoPrepared={videoPrepared}
-              audioPrepStage={audioPrepStage}
-              fullAudioBusy={fullAudioBusy}
-              videoBusy={videoBusy}
-              mediaReady={mediaReady}
-              hasVisibleVideo={hasVisibleVideo}
-              videoPrepProgress={videoPrepProgress}
-              videoPrepMessage={videoPrepMessage}
               activeSubtitle={activeSubtitle}
               enlarged={videoEnlarged}
               onToggleEnlarged={() => setVideoEnlarged((prev) => !prev)}
-              onLoadVideoFile={loadVideoFile}
-              onTimeUpdate={syncCurrentTime}
-              onLoadedMetadata={handleLoadedMetadata}
-              onPlayingChange={setIsPlaying}
-              onVideoElementError={handleVideoElementError}
-              onAudioElementError={handleAudioElementError}
+              onLoadVideoFile={(file) => void loadVideoFile(file)}
             />
           </div>
 

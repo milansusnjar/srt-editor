@@ -1,145 +1,95 @@
-import { useEffect, useRef, useState } from "preact/hooks";
-import {
-  AudioAnalysis,
-  combineAnalyses,
-  computeAudioAnalysis,
-  ANALYSIS_FRAME_MS,
-} from "../utils/audioAnalysis";
+import { useEffect, useState } from "preact/hooks";
+import { AudioSampleSink } from "mediabunny";
+import { AudioAnalysis, AudioAnalyzer } from "../utils/audioAnalysis";
 import { getCachedAnalysis, putCachedAnalysis } from "../utils/audioAnalysisCache";
-import {
-  extractPcmForAnalysis,
-  terminateVideoPrep,
-  ANALYSIS_PCM_SAMPLE_RATE,
-} from "../utils/videoPrep";
 import { formatError } from "../utils/formatError";
-import type { PrepDebugEvent } from "../utils/videoPrepTypes";
+import type { MediaAudio } from "../utils/mediaAudio";
 
-export type AnalysisStatus = "idle" | "waiting" | "running" | "done" | "error";
+export type AnalysisStatus = "idle" | "running" | "done" | "error";
 
-/** Extract PCM in slices so neither the wasm heap nor JS ever holds a whole movie. */
-const CHUNK_SECONDS = 20 * 60;
-const FRAMES_PER_CHUNK = (CHUNK_SECONDS * 1000) / ANALYSIS_FRAME_MS;
+const PUBLISH_INTERVAL_MS = 1000;
 
 /**
- * Produces frame-level audio analysis (peaks + energy) for the loaded video.
- * Runs only when `readyToStart` is true so it never competes with the
- * playback-prep ffmpeg jobs (there is a single shared ffmpeg worker). Once the
- * analysis is done the worker is terminated to release its wasm heap — it is
- * the last ffmpeg job for the loaded file.
+ * Decodes the audio track once, in the background, into frame-level peaks and
+ * energy. Partial results are published while it runs, so the waveform fills in.
  */
-export function useAudioAnalysis(
-  sourceFile: File | null,
-  readyToStart: boolean,
-  mediaDurationMs: number,
-  onDebug?: (event: PrepDebugEvent) => void,
-) {
+export function useAudioAnalysis(file: File | null, audio: MediaAudio | null) {
   const [analysis, setAnalysis] = useState<AudioAnalysis | null>(null);
   const [status, setStatus] = useState<AnalysisStatus>("idle");
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
-  const runFileRef = useRef<File | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const onDebugRef = useRef(onDebug);
-  onDebugRef.current = onDebug;
 
   useEffect(() => {
-    if (!sourceFile) {
-      runFileRef.current = null;
-      abortRef.current?.abort();
-      setAnalysis(null);
+    setAnalysis(null);
+    setProgress(0);
+    setError("");
+    if (!file || !audio) {
       setStatus("idle");
-      setProgress(0);
-      setError("");
+      return;
+    }
+    if (!audio.track) {
+      setStatus("error");
+      setError(`no audio track this browser can decode (${audio.description})`);
       return;
     }
 
-    if (runFileRef.current === sourceFile) return;
-
-    if (!readyToStart || mediaDurationMs <= 0) {
-      abortRef.current?.abort();
-      setAnalysis(null);
-      setStatus("waiting");
-      setProgress(0);
-      setError("");
-
-      // a cached analysis needs no ffmpeg — serve it immediately instead of
-      // waiting for the playback-prep chain to finish
-      let stale = false;
-      void getCachedAnalysis(sourceFile)
-        .then((cached) => {
-          if (stale || !cached || runFileRef.current === sourceFile) return;
-          runFileRef.current = sourceFile;
-          onDebugRef.current?.({ type: "state", message: "analysis cache hit (before prep finished)" });
-          setAnalysis(cached);
-          setStatus("done");
-          setProgress(1);
-        })
-        .catch(() => undefined);
-      return () => {
-        stale = true;
-      };
-    }
-
-    runFileRef.current = sourceFile;
-    const abortController = new AbortController();
-    abortRef.current = abortController;
-    setAnalysis(null);
+    const track = audio.track;
+    let stale = false;
     setStatus("running");
-    setProgress(0);
-    setError("");
 
     void (async () => {
-      try {
-        const cached = await getCachedAnalysis(sourceFile);
-        if (abortController.signal.aborted) return;
-        if (cached) {
-          onDebugRef.current?.({ type: "state", message: "analysis cache hit" });
-          setAnalysis(cached);
-          setStatus("done");
-          setProgress(1);
-          terminateVideoPrep();
+      const cached = await getCachedAnalysis(file).catch(() => null);
+      if (stale) return;
+      if (cached) {
+        setAnalysis(cached);
+        setProgress(1);
+        setStatus("done");
+        return;
+      }
+
+      const seconds = (await track.getDurationFromMetadata()) ?? (await track.computeDuration());
+      const analyzer = new AudioAnalyzer(seconds);
+      let publishedAt = performance.now();
+      let planes: Float32Array<ArrayBuffer>[] = [];
+
+      for await (const sample of new AudioSampleSink(track).samples()) {
+        if (stale) {
+          sample.close();
           return;
         }
-
-        const totalChunks = Math.max(1, Math.ceil(mediaDurationMs / 1000 / CHUNK_SECONDS));
-        const chunks: AudioAnalysis[] = [];
-        for (let i = 0; i < totalChunks; i++) {
-          const pcm = await extractPcmForAnalysis(
-            sourceFile,
-            { startSeconds: i * CHUNK_SECONDS, durationSeconds: CHUNK_SECONDS },
-            (value) => {
-              if (!abortController.signal.aborted) setProgress((i + value) / totalChunks);
-            },
-            abortController.signal,
-            (event) => onDebugRef.current?.(event),
-          );
-          if (abortController.signal.aborted) return;
-          chunks.push(computeAudioAnalysis(pcm, ANALYSIS_PCM_SAMPLE_RATE, ANALYSIS_FRAME_MS));
+        const { numberOfFrames, numberOfChannels, sampleRate, timestamp } = sample;
+        if (planes.length !== numberOfChannels || planes[0].length !== numberOfFrames) {
+          planes = Array.from({ length: numberOfChannels }, () => new Float32Array(numberOfFrames));
         }
+        planes.forEach((plane, planeIndex) => sample.copyTo(plane, { planeIndex, format: "f32-planar" }));
+        sample.close();
+        analyzer.add(planes, sampleRate, timestamp);
 
-        const combined = combineAnalyses(chunks, FRAMES_PER_CHUNK);
-        await putCachedAnalysis(sourceFile, combined).catch(() => undefined);
-        if (abortController.signal.aborted) return;
-
-        setAnalysis(combined);
-        setStatus("done");
-        setProgress(1);
-        // last ffmpeg job for this file — release the wasm heap
-        terminateVideoPrep();
-      } catch (err) {
-        if (abortController.signal.aborted) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        onDebugRef.current?.({ type: "state", message: `analysis failed: ${formatError(err, "unknown")}` });
-        setStatus("error");
-        setError(formatError(err, "Could not analyze the audio track."));
-        terminateVideoPrep();
+        if (performance.now() - publishedAt > PUBLISH_INTERVAL_MS) {
+          setAnalysis(analyzer.snapshot());
+          setProgress(Math.min(1, timestamp / seconds));
+          // let input and rendering run between chunks
+          await new Promise((resolve) => setTimeout(resolve));
+          publishedAt = performance.now();
+        }
       }
-    })();
-  }, [sourceFile, readyToStart, mediaDurationMs]);
+      if (stale) return;
 
-  useEffect(() => {
-    return () => abortRef.current?.abort();
-  }, []);
+      const result = analyzer.snapshot();
+      setAnalysis(result);
+      setProgress(1);
+      setStatus("done");
+      await putCachedAnalysis(file, result).catch(() => undefined);
+    })().catch((err) => {
+      if (stale) return;
+      setStatus("error");
+      setError(formatError(err, "Could not analyze the audio track."));
+    });
+
+    return () => {
+      stale = true;
+    };
+  }, [file, audio]);
 
   return { analysis, status, progress, error };
 }

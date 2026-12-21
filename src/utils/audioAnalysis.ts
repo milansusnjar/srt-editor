@@ -1,81 +1,94 @@
 /**
  * Frame-level audio analysis used by the waveform view and auto-sync.
- * Computed once from low-rate mono PCM and kept in memory (~3 MB per movie
- * instead of ~100 MB of raw samples).
+ * Kept in memory as ~4 MB per movie instead of the raw samples.
  */
 
-export const ANALYSIS_SAMPLE_RATE = 8000;
 export const ANALYSIS_FRAME_MS = 10;
 
 export interface AudioAnalysis {
   /** Duration of one frame in ms. */
   frameMs: number;
-  /** Max |sample| per frame, normalized 0..1. Drives the waveform drawing. */
+  /** Max |sample| per frame, 0..1. Drives the waveform drawing. */
   peaks: Float32Array;
-  /** RMS energy per frame, normalized 0..1. Drives speech detection. */
+  /** RMS energy per frame, 0..1. Drives speech detection. */
   energy: Float32Array;
   durationMs: number;
 }
 
 /**
- * Concatenate per-chunk analyses into one. Every chunk except the last is
- * padded/truncated to exactly `framesPerChunk` so that boundary jitter from
- * ffmpeg's chunk seeks cannot accumulate into a drift of absolute positions.
+ * Mono mix weights for the usual channel orders. Dialogue sits in the center
+ * channel, so it counts the most; the LFE channel is left out.
  */
-export function combineAnalyses(chunks: AudioAnalysis[], framesPerChunk: number): AudioAnalysis {
-  if (chunks.length === 0) {
-    return { frameMs: ANALYSIS_FRAME_MS, peaks: new Float32Array(0), energy: new Float32Array(0), durationMs: 0 };
-  }
-  if (chunks.length === 1) return chunks[0];
-
-  const frameMs = chunks[0].frameMs;
-  const lastFrames = chunks[chunks.length - 1].peaks.length;
-  const totalFrames = framesPerChunk * (chunks.length - 1) + lastFrames;
-  const peaks = new Float32Array(totalFrames);
-  const energy = new Float32Array(totalFrames);
-
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    const offset = i * framesPerChunk;
-    const copyFrames = i === chunks.length - 1
-      ? chunk.peaks.length
-      : Math.min(framesPerChunk, chunk.peaks.length);
-    peaks.set(chunk.peaks.subarray(0, copyFrames), offset);
-    energy.set(chunk.energy.subarray(0, copyFrames), offset);
-  }
-
-  return { frameMs, peaks, energy, durationMs: totalFrames * frameMs };
+export function downmixWeights(channels: number): number[] {
+  const raw = channels >= 6
+    ? [Math.SQRT1_2, Math.SQRT1_2, 1, 0, ...Array<number>(channels - 4).fill(0.5)]
+    : channels === 5
+      ? [Math.SQRT1_2, Math.SQRT1_2, 1, 0.5, 0.5]
+      : channels === 3
+        ? [Math.SQRT1_2, Math.SQRT1_2, 1]
+        : Array<number>(channels).fill(1);
+  const total = raw.reduce((sum, weight) => sum + weight, 0);
+  return raw.map((weight) => weight / total);
 }
 
-export function computeAudioAnalysis(
-  pcm: Int16Array,
-  sampleRate: number = ANALYSIS_SAMPLE_RATE,
-  frameMs: number = ANALYSIS_FRAME_MS,
-): AudioAnalysis {
-  const samplesPerFrame = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
-  const frameCount = Math.ceil(pcm.length / samplesPerFrame);
-  const peaks = new Float32Array(frameCount);
-  const energy = new Float32Array(frameCount);
+/** Builds an AudioAnalysis from decoded audio chunks placed by timestamp. */
+export class AudioAnalyzer {
+  private peaks: Float32Array;
+  private squares: Float64Array;
+  private counts: Uint32Array;
+  private frames = 0;
 
-  for (let frame = 0; frame < frameCount; frame++) {
-    const start = frame * samplesPerFrame;
-    const end = Math.min(pcm.length, start + samplesPerFrame);
-    let maxAbs = 0;
-    let sumSquares = 0;
-    for (let i = start; i < end; i++) {
-      const value = pcm[i];
-      const abs = value < 0 ? -value : value;
-      if (abs > maxAbs) maxAbs = abs;
-      sumSquares += value * value;
-    }
-    peaks[frame] = maxAbs / 32768;
-    energy[frame] = Math.sqrt(sumSquares / Math.max(1, end - start)) / 32768;
+  constructor(expectedSeconds: number) {
+    const capacity = Math.max(1, Math.ceil((expectedSeconds * 1000) / ANALYSIS_FRAME_MS) + 1);
+    this.peaks = new Float32Array(capacity);
+    this.squares = new Float64Array(capacity);
+    this.counts = new Uint32Array(capacity);
   }
 
-  return {
-    frameMs,
-    peaks,
-    energy,
-    durationMs: Math.round((pcm.length / sampleRate) * 1000),
-  };
+  add(planes: Float32Array[], sampleRate: number, timestampSeconds: number): void {
+    const weights = downmixWeights(planes.length);
+    const length = planes[0]?.length ?? 0;
+    const framesPerSample = 1000 / ANALYSIS_FRAME_MS / sampleRate;
+    // the epsilon keeps rounded timestamps from slipping into the previous frame
+    const firstFrame = (timestampSeconds * 1000) / ANALYSIS_FRAME_MS + 1e-6;
+    this.reserve(Math.ceil(firstFrame + length * framesPerSample) + 1);
+
+    for (let i = 0; i < length; i++) {
+      const frame = Math.floor(firstFrame + i * framesPerSample);
+      if (frame < 0) continue;
+      let value = 0;
+      for (let c = 0; c < planes.length; c++) value += planes[c][i] * weights[c];
+      const abs = Math.min(1, Math.abs(value));
+      if (abs > this.peaks[frame]) this.peaks[frame] = abs;
+      this.squares[frame] += abs * abs;
+      this.counts[frame]++;
+      if (frame >= this.frames) this.frames = frame + 1;
+    }
+  }
+
+  /** Copy of everything analyzed so far. */
+  snapshot(): AudioAnalysis {
+    const energy = new Float32Array(this.frames);
+    for (let i = 0; i < this.frames; i++) {
+      if (this.counts[i] > 0) energy[i] = Math.sqrt(this.squares[i] / this.counts[i]);
+    }
+    return {
+      frameMs: ANALYSIS_FRAME_MS,
+      peaks: this.peaks.slice(0, this.frames),
+      energy,
+      durationMs: this.frames * ANALYSIS_FRAME_MS,
+    };
+  }
+
+  private reserve(frames: number): void {
+    if (frames <= this.peaks.length) return;
+    const capacity = Math.max(frames, this.peaks.length * 2);
+    const grow = <T extends Float32Array | Float64Array | Uint32Array>(next: T, previous: T): T => {
+      next.set(previous);
+      return next;
+    };
+    this.peaks = grow(new Float32Array(capacity), this.peaks);
+    this.squares = grow(new Float64Array(capacity), this.squares);
+    this.counts = grow(new Uint32Array(capacity), this.counts);
+  }
 }

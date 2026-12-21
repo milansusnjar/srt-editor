@@ -7,7 +7,4 @@ export default defineConfig({
   test: {
     exclude: ["node_modules/**", "dist/**"],
   },
-  optimizeDeps: {
-    exclude: ["@ffmpeg/ffmpeg", "@ffmpeg/util"],
-  },
 });

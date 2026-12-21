@@ -65,7 +65,7 @@ export function Waveform({
   const [spanMsSetting, setSpanMsSetting] = useState(30_000);
   const [width, setWidth] = useState(0);
 
-  const totalMs = analysis?.durationMs || durationMs;
+  const totalMs = durationMs || analysis?.durationMs || 0;
   const scale = getTransformScale(timingTransform);
   const offsetMs = timingTransform.offsetMs;
 
@@ -216,7 +216,7 @@ export function Waveform({
 
   return (
     <div class="sync-waveform" ref={containerRef}>
-      {status === "done" && analysis ? (
+      {analysis && status !== "error" ? (
         <>
           <canvas
             ref={canvasRef}
@@ -235,16 +235,13 @@ export function Waveform({
                 {option.label}
               </button>
             ))}
+            {status === "running" && <span>{Math.round(progress * 100)}%</span>}
           </div>
         </>
       ) : status === "error" ? (
         <p class="sync-waveform-status sync-waveform-error">Waveform unavailable: {error}</p>
       ) : (
-        <p class="sync-waveform-status">
-          {status === "waiting"
-            ? "Waveform will be built after playback is ready…"
-            : `Analyzing audio for waveform… ${Math.round(progress * 100)}%`}
-        </p>
+        <p class="sync-waveform-status">Building waveform…</p>
       )}
     </div>
   );

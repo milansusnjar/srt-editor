@@ -18,11 +18,12 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@ffmpeg/core": "^0.12.9",
-    "@ffmpeg/ffmpeg": "^0.12.15",
-    "@ffmpeg/util": "^0.12.2",
+    "@mediabunny/ac3": "^1.66.8",
+    "@mediabunny/dts": "^1.66.8",
+    "@mediabunny/truehd": "^1.66.8",
     "@preact/preset-vite": "^2.10.3",
     "diff": "^8.0.3",
+    "mediabunny": "^1.66.8",
     "posthog-js": "^1.396.0",
     "preact": "^10.28.3",
     "serve": "^14.2.5"

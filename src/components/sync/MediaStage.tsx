@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
-import { JSX, RefObject } from "preact";
+import { ComponentProps, JSX, RefObject } from "preact";
 import { Subtitle } from "../../types";
-import type { AudioPrepStage, PlaybackMode } from "../../utils/videoPrepTypes";
+import type { PlaybackMode } from "../../hooks/useMediaPlayback";
 
 type FormatTag = "b" | "i" | "u";
 
@@ -71,63 +71,35 @@ function renderSubtitleCue(lines: string[], keyPrefix: string): (string | JSX.El
 
 interface MediaStageProps {
   videoRef: RefObject<HTMLVideoElement>;
-  audioRef: RefObject<HTMLAudioElement>;
   videoInputRef: RefObject<HTMLInputElement>;
   videoUrl: string | null;
-  audioUrl: string | null;
+  videoHandlers: ComponentProps<"video">;
   playbackMode: PlaybackMode;
-  videoPrepared: boolean;
-  audioPrepStage: AudioPrepStage;
-  fullAudioBusy: boolean;
-  videoBusy: boolean;
-  mediaReady: boolean;
-  hasVisibleVideo: boolean;
-  videoPrepProgress: number;
-  videoPrepMessage: string;
   activeSubtitle: Subtitle | null;
   enlarged: boolean;
   onToggleEnlarged: () => void;
   onLoadVideoFile: (file: File) => void;
-  onTimeUpdate: () => void;
-  onLoadedMetadata: () => void;
-  onPlayingChange: (playing: boolean) => void;
-  onVideoElementError: () => void;
-  onAudioElementError: () => void;
 }
 
 export function MediaStage({
   videoRef,
-  audioRef,
   videoInputRef,
   videoUrl,
-  audioUrl,
+  videoHandlers,
   playbackMode,
-  videoPrepared,
-  audioPrepStage,
-  fullAudioBusy,
-  videoBusy,
-  mediaReady,
-  hasVisibleVideo,
-  videoPrepProgress,
-  videoPrepMessage,
   activeSubtitle,
   enlarged,
   onToggleEnlarged,
   onLoadVideoFile,
-  onTimeUpdate,
-  onLoadedMetadata,
-  onPlayingChange,
-  onVideoElementError,
-  onAudioElementError,
 }: MediaStageProps) {
   const [videoDragover, setVideoDragover] = useState(false);
-  const isEmpty = !videoUrl && !audioUrl && !videoBusy;
+  const isEmpty = !videoUrl && playbackMode !== "audio";
 
   return (
     <>
     {enlarged && <div class="sync-video-backdrop" onClick={onToggleEnlarged} />}
     <div
-      class={`sync-video-stage${mediaReady || hasVisibleVideo ? " has-video" : ""}${playbackMode === "audio" ? " audio-only" : ""}${videoBusy ? " is-preparing" : ""}${videoDragover ? " dragover" : ""}${enlarged ? " is-enlarged" : ""}`}
+      class={`sync-video-stage${isEmpty ? "" : " has-video"}${videoDragover ? " dragover" : ""}${enlarged ? " is-enlarged" : ""}`}
       role={isEmpty ? "button" : undefined}
       tabIndex={isEmpty ? 0 : undefined}
       onClick={() => {
@@ -148,80 +120,26 @@ export function MediaStage({
         if (file) onLoadVideoFile(file);
       }}
     >
-      {videoBusy && !hasVisibleVideo ? (
-        <div class="sync-prep-overlay">
-          <p class="sync-prep-title">Preparing video for playback</p>
-          <p class="sync-prep-message">{videoPrepMessage}</p>
-          <div class="sync-prep-bar" aria-hidden="true">
-            <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
-          </div>
-          <p class="sync-prep-hint">
-            Large files use audio-only prep — no video re-encode. Listen, match subtitles, download the .srt.
-            Your source file is not modified.
-          </p>
+      {isEmpty ? (
+        <div class="sync-empty-stage">
+          <p>Drop video file here</p>
+          <p class="hint">or choose a source</p>
         </div>
-      ) : mediaReady || hasVisibleVideo ? (
+      ) : (
         <>
-          {playbackMode === "audio" ? (
-            <>
-              <div class="sync-audio-stage">
-                <p class="sync-audio-label">Audio preview</p>
-                <p class="sync-audio-hint">Video is not re-encoded. Sync by listening and reading the subtitles below.</p>
-              </div>
-              <audio
-                ref={audioRef}
-                src={audioUrl!}
-                controls
-                preload="metadata"
-                class="sync-audio-element"
-                onTimeUpdate={onTimeUpdate}
-                onSeeked={onTimeUpdate}
-                onLoadedMetadata={onLoadedMetadata}
-                onPlay={() => onPlayingChange(true)}
-                onPause={() => onPlayingChange(false)}
-                onEnded={() => onPlayingChange(false)}
-                onError={onAudioElementError}
-              />
-            </>
+          {videoUrl ? (
+            <video
+              ref={videoRef}
+              src={videoUrl}
+              muted={playbackMode === "decoded"}
+              controls={playbackMode === "native"}
+              preload="metadata"
+              {...videoHandlers}
+            />
           ) : (
-            <>
-              <video
-                ref={videoRef}
-                src={videoUrl!}
-                muted={playbackMode === "dual"}
-                controls={playbackMode !== "dual"}
-                preload="metadata"
-                onTimeUpdate={onTimeUpdate}
-                onSeeked={onTimeUpdate}
-                onLoadedMetadata={onLoadedMetadata}
-                onPlay={() => onPlayingChange(true)}
-                onPause={() => onPlayingChange(false)}
-                onEnded={() => onPlayingChange(false)}
-                onError={onVideoElementError}
-              />
-              {playbackMode === "dual" && (
-                <audio
-                  ref={audioRef}
-                  src={audioUrl ?? undefined}
-                  preload="metadata"
-                  class="sync-hidden-audio"
-                  onTimeUpdate={onTimeUpdate}
-                  onSeeked={onTimeUpdate}
-                  onLoadedMetadata={onLoadedMetadata}
-                  onError={onAudioElementError}
-                />
-              )}
-            </>
-          )}
-          {videoBusy && playbackMode === "dual" && (
-            <div
-              class="sync-prep-banner"
-              style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
-            >
-              <p>{videoPrepMessage}</p>
-              <div class="sync-prep-bar" aria-hidden="true">
-                <span style={{ width: `${Math.round(videoPrepProgress * 100)}%` }} />
-              </div>
+            <div class="sync-audio-stage">
+              <p class="sync-audio-label">Audio only</p>
+              <p class="sync-audio-hint">Sync by listening and reading the subtitles below.</p>
             </div>
           )}
           {activeSubtitle && (
@@ -231,24 +149,7 @@ export function MediaStage({
               ))}
             </div>
           )}
-          {videoPrepared && (
-            <span
-              class={`sync-prepared-chip${fullAudioBusy ? " is-progress" : ""}`}
-              title="A local preview was built for browser playback"
-              style={{ "--sync-prep-progress": `${Math.round(videoPrepProgress * 100)}%` }}
-            >
-              {audioPrepStage === "preview"
-                ? "Preview audio"
-                : audioPrepStage === "full-preparing"
-                  ? `Full audio preparing (${Math.round(videoPrepProgress * 100)}%)`
-                  : playbackMode === "dual"
-                    ? "Synced audio"
-                    : playbackMode === "audio"
-                      ? "Audio preview"
-                      : "Browser copy"}
-            </span>
-          )}
-          {hasVisibleVideo && (
+          {videoUrl && (
             <button
               class="sync-video-btn"
               type="button"
@@ -262,11 +163,6 @@ export function MediaStage({
             </button>
           )}
         </>
-      ) : (
-        <div class="sync-empty-stage">
-          <p>Drop video file here</p>
-          <p class="hint">or choose a source</p>
-        </div>
       )}
       <input
         ref={videoInputRef}

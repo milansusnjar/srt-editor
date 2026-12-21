@@ -1,5 +1,11 @@
 # SRT Editor — Version Log
 
+## 1.15 — Sync Timing page
+- New page at `/sync` for syncing subtitles against a video or audio file; not linked from the main page
+- MKV files play right away, including AC-3, E-AC-3, DTS and TrueHD sound, decoded on the fly with Mediabunny
+- Waveform with subtitle cues, automatic sync from speech, one- and two-point sync, FPS conversion
+- Subtitle grid with timing and text editing, merge, split and line balancing
+
 ## 1.14 — Presets
 - Save the current plugin configuration (enabled plugins + params) as a named preset
 - Presets and the last selection persist in localStorage; selecting one applies it
